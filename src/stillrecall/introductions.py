@@ -829,6 +829,28 @@ def _canonical_root(store,scope,previous,eid,form,prior,temporary):
     return False
 
 
+# Negative evidence only. Inspect the *located* mention in its approved
+# context, even when a planner quotes just the name. These patterns never
+# supply positive evidence for a person or change a proposal into a new one.
+_FOOD_OBJECT = re.compile(r'(?:[吃喝煎烤煮蒸尝]|点了)(?:了|过|一点|一[份杯碗个块片口]|一些|点|[个块杯份])?$')
+_PERSON_ACTION = re.compile(r'(?:的|[做买带送给挑选煮烤点切拿]|亲手|自己|帮|推荐|准备)')
+_WHICH_PERSON = re.compile(r'(?:哪[个位]|分不清(?:是)?|认不出(?:是)?)$')
+_OTHER_PERSON = re.compile(r'(?:另(?:一)?[个位]|同名的|(?:新认识|刚认识)(?:了)?(?:一[个位])?(?:新?(?:同事|朋友|同学|邻居))?(?:[，, ]*(?:名字)?也?叫)?|也叫|也叫做|同名叫)$')
+
+
+def _person_conflict(view, start, end, new):
+    for span in view['spans']:
+        if span['start'] <= start < end <= span['end']:
+            text = span['text']
+            a, b = start - span['start'], end - span['start']
+            left = text[max(0, a-32):a].rstrip(' “「『‘"')
+            right = text[b:b+16].lstrip(' ”」』’"')
+            if _FOOD_OBJECT.search(left) and not _PERSON_ACTION.match(right):
+                return True
+            return bool(_WHICH_PERSON.search(left) or (not new and _OTHER_PERSON.search(left)))
+    return True
+
+
 def _validate(store,scope,row,sources,user_id,known,prior,previous_user_sources,*,include_quiet=False,companion_id=None,proof_records=()):
     if isinstance(row,dict):
         row=deepcopy(row)
@@ -877,6 +899,14 @@ def _validate(store,scope,row,sources,user_id,known,prior,previous_user_sources,
     if not projected['complete']:raise ValidationError('Introduction context unavailable')
     context='\n'.join(v['text'] for v in projected['sources'])
     mode=row['mode'];eid=row['entity_id'];status='bound';antecedent=None;alias_bindings=[]
+    if mode in {'new','existing','reference'} and row['name'].lower() not in _PRONOUNS:
+        # Use the stored kind for an existing target, never the requested hint.
+        kind = (row.get('entity_kind', 'person') if mode == 'new' else
+                next((e.get('kind', 'person') for e in known if e['id'] == eid),
+                     next((m.get('entity_kind', 'person') for m in prior if m.get('entity_id') == eid), 'person')))
+        if kind == 'person' and _person_conflict(projected['sources'][0], a, b, mode == 'new'):
+            # A declined guess leaves the span free for a corrected proposal.
+            raise ValidationError('Mention context conflicts with proposed person')
     # Newness, non-reality, negation and identity are semantic decisions from
     # the existing joint model call. Literal context/role checks are not a
     # keyword classifier and do not certify that decision's meaning.

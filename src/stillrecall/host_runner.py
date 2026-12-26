@@ -260,7 +260,15 @@ def _run_turn(adapter,tid,*,generate,transport,now,baseline_source_ids=None):
         if plan.get('mentions'):
             quiet_ids={h['id'] for h in packet.get('quiet_hooks',[])}
             quiet=[r for r in plan.get('quiet_reads',[]) if isinstance(r,dict) and r.get('claim_id') in quiet_ids]
-            operation('bind_people',lambda:adapter.bind_people(tid,plan['mentions'],quiet_reads=quiet))
+            updates=operation('bind_people',lambda:adapter.bind_people(tid,plan['mentions'],quiet_reads=quiet))
+            # Discard only the rejected proposal's local handle. Do not turn a
+            # mixed batch into a failed refresh or drop an independent person.
+            if updates and isinstance(refs,dict):
+                rejected={'@'+m['key'] for m,u in zip(plan['mentions'],updates)
+                          if u.get('status')!='bound' and isinstance(m,dict) and isinstance(m.get('key'),str)}
+                if rejected:
+                    refs={k:v for k,v in refs.items() if not isinstance(v,str) or v not in rejected}
+                    plan=dict(plan,identity_refs=refs)
             refreshed=operation('refresh_binding',lambda:adapter.suggest(tid,identity_refs=refs,**row.get('lookup_options',{})))
             if refreshed is not None:packet=refreshed
         replay_plan=read_selection(adapter,tid,plan,packet,operation)

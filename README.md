@@ -17,6 +17,8 @@
 
 [查看竖版图](docs/stillrecall-tall.jpg) · [查看宽版图](docs/stillrecall-wide.jpg)
 
+[下载交互示例 · 珠帘、蛛网与枫树](https://github.com/TangfanOVO/StillRecall/releases/download/v0.1.4/stillrecall-memory-gallery.html)　保存后用浏览器打开。点一颗珠子，看看它牵出哪些人和事。四种画面共用一组虚构记忆，离线就能玩。这个独立页面展示界面设计，接入自己的应用时只需安装后端。
+
 ## 它会记些什么
 
 例子都是编的。小禾在聊天，小满是她的朋友。
@@ -45,7 +47,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -t .
 
 ```sh
 python3 -m venv .venv
-.venv/bin/python -m pip install --no-index --no-deps ./stillrecall-0.1.3-py3-none-any.whl
+.venv/bin/python -m pip install --no-index --no-deps ./stillrecall-0.1.4-py3-none-any.whl
 .venv/bin/python examples/reported.py
 .venv/bin/python examples/picnic.py
 ```
@@ -100,6 +102,8 @@ with closing(MemoryStore()) as store:
 
 `homonyms` 由宿主提供，列出也能作普通词的名字。只有本轮提到的词才生效。碰到仅凭字面相同找来的用户原话，`literal_match` 会提醒模型把两种意思分开看。句子里可以带着聊天双方各自专有的名字。涉及其他人物、多人共用的名字、已经绑定人物的原话、人物卡和代词仍沿用人物核验。归档、删除、特意收起的材料照原规则处理。
 
+比如「我想吃松饼，松饼说小满也来。」第一处是食物，第二处是人。即使模型只摘了「松饼」两个字，犹记也会按它在原句里的位置看前后文。遇到「想吃松饼」「另一个松饼」「哪个松饼」这类常见中文表达，和旧人物冲突的提议会单独退回。同一句里认对的人照常保留。自己接入时，取 `bind_people` 返回的 `bound` 项填入 `identity_refs`，其余留空。更复杂的指代仍由聊天模型结合上下文判断。
+
 原话向量会另存一份归一化的 32 位浮点副本，用来快速筛选候选。可能入选的原话仍按原始向量精算，再走原有的权限和身份核验。旧库升级后第一次打开时，犹记会用已有向量补建一张加速表。一次测试中，1.5 万条带向量的原话约用了 10 秒，实际时间随设备和数据量而变。正常情况下只建一次，之后直接复用。每条 1024 维向量的副本占 4 KiB，另有 SQLite 表和索引开销，总增幅随数据构成而变。
 
 建议为同一范围里允许索引的原话补齐向量。索引还在补的时候，主动翻找会给字面命中、尚待计算向量的原话预留至多两个候选位置，最后仍按重排结果选取。
@@ -151,4 +155,4 @@ with closing(MemoryStore()) as store:
 
 ## 版本与分发
 
-0.1.3 的离线测试使用虚构材料、固定回复和模拟检索结果。实际应用接入模型后，还需验证回答质量与送达行为。分发范围见 [THIRD_PARTY.md](THIRD_PARTY.md)。
+0.1.4 的离线测试使用虚构材料、固定回复和模拟检索结果。实际应用接入模型后，还需验证回答质量与送达行为。分发范围见 [THIRD_PARTY.md](THIRD_PARTY.md)。
