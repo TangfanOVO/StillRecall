@@ -35,12 +35,13 @@ def _literal_matches(query, views, names=(), *, explicit_anchors=True, term_inde
             for sid,terms in hits.items()}
 
 
-def sources(store,scope,query,*,vector=None,model_id=None,limit=40,exclude=(),literal_terms=()):
+def sources(store,scope,query,*,vector=None,model_id=None,limit=40,exclude=(),literal_terms=(),lookup=False):
     query_terms=_tokens(query);direction=_vector(vector) if vector is not None else None
     from . import local_lookup
     selected,recent=local_lookup.source_ids(store,scope,query,vector=vector,model_id=model_id,exclude=exclude)
     views=[s for s in semantic_index.source_views(store,scope,source_ids=None if selected is None else set(selected)) if s['id'] not in exclude];rows=[];indexed=0;stale=0
     literals=_literal_matches(query,views,literal_terms)
+    missing_exact=set()
     for view in views:
         terms=_tokens(view['text']);overlap=query_terms&terms
         score=len(overlap)/max(1,len(query_terms));routes=['lexical'] if overlap else []
@@ -54,6 +55,7 @@ def sources(store,scope,query,*,vector=None,model_id=None,limit=40,exclude=(),li
                     cosine=sum(a*b for a,b in zip(direction,other))
                     if cosine>0:score+=cosine;routes.append('vector')
         elif model_id:
+            if lookup and (overlap or literals[view['id']]):missing_exact.add(view['id'])
             previous=workflow.read(store,scope,semantic_index._key('source-vector',view['id'],model_id))
             if previous and previous.get('status') not in {'deleted'}:stale+=1
         if not routes:continue
@@ -62,6 +64,11 @@ def sources(store,scope,query,*,vector=None,model_id=None,limit=40,exclude=(),li
     order={sid:i for i,sid in enumerate(selected if selected is not None else [s['id'] for s in views])}
     rows.sort(key=lambda r:(-r['score'],r['id'] not in recent,order[r['id']]))
     reserved=[r for r in rows if r['literal_anchors']][:min(4,limit)]
+    if missing_exact and indexed and limit:
+        # Keep unembedded literal matches in the provider pool, not above its ranking.
+        uncovered=[r for r in rows if r['id'] in missing_exact][:min(2,limit)]
+        ids={r['id'] for r in uncovered}
+        reserved=uncovered+[r for r in reserved if r['id'] not in ids]
     chosen=(reserved+[r for r in rows if r['id'] not in {x['id'] for x in reserved}])[:limit]
     return dict(items=chosen,coverage=dict(eligible=len(views),indexed=indexed,literal_reserved=len(reserved),
         missing=len(views)-indexed,stale=stale,model_id=model_id,matched=len(rows),returned=min(limit,len(rows)),
@@ -70,20 +77,69 @@ def sources(store,scope,query,*,vector=None,model_id=None,limit=40,exclude=(),li
         index_status='not_configured' if model_id is None else 'complete' if indexed==len(views) else 'partial'))
 
 
-def attach(store,scope,prepared,items):
-    """Old source hits get exactly the provenance gates used by recent text."""
-    p=prepared;forms=introductions._name_forms(store,scope,store.list_entities(scope),p['identity_catalog'])
+def _people(store,scope,p,items):
+    """Resolve mentions without attaching unoffered material to the turn."""
+    forms=introductions._name_forms(store,scope,store.list_entities(scope),p['identity_catalog'])
     bindings=introductions.live(store,scope,temporary=p.get('temporary_mentions',()))
+    result={}
     for item in items:
-        view=item['view'];sid=view['id'];p['source_views'][sid]=view
-        p['source_versions'].update(workflow.context_source_versions(store,scope,{sid:view['version']}))
+        view=item['view'];sid=item['id']
         people=set(p['source_people'].get(sid,[]))
         for start,end,name in introductions.view_name_spans(view,forms):
             bound={r['entity_id'] for r in bindings.values() if r['source_id']==sid and r['start']==start and r['end']==end}
             people.update(bound or forms[name])
-        p['source_people'][sid]=sorted(people)
+        result[sid]=sorted(people)
+    return result
+
+
+def attach(store,scope,prepared,items):
+    """Old source hits get exactly the provenance gates used by recent text."""
+    p=prepared
+    items=list(items)
+    p['source_people'].update(_people(store,scope,p,items))
+    for item in items:
+        view=item['view'];sid=item['id'];p['source_views'][sid]=view
+        p['source_versions'].update(workflow.context_source_versions(store,scope,{sid:view['version']}))
     p['source_policy_digest']=source_policy_digest(store,scope,p['source_versions'])
     p['source_causal_fingerprints']=source_causal_fingerprints(store,scope,p['source_versions'])
+
+
+def literal_readings(store,scope,p,items,homonyms):
+    """A host can flag ambiguous words, never authorize an identity.
+
+    Only raw, independently eligible user text without bound roles qualifies.
+    This annotation is not used for facts, context, write or correction grants.
+    """
+    if not homonyms or not items or p.get('identity_mandatory_people'):return {}
+    from .selection_inputs import listed_claims
+    from .identity import _normal
+    from .retrieval import _claim_entities
+    forms=introductions._name_forms(store,scope,store.list_entities(scope),p['identity_catalog'])
+    query_names={name for a,b,name in introductions._name_spans(p['query'],forms,include_quoted=True)}
+    names={_normal(x) for x in homonyms}&query_names
+    blocked=set(p.get('person_link_blocked_people',[]))
+    blocked.update(u['requested_entity_id'] for u in p.get('identity_updates',())
+                   if u.get('requested_entity_id') and u.get('status')=='unresolved')
+    participants=set(p['participants'].values())
+    usable={n for n in names if len(forms[n])==1 and not forms[n]&(blocked|participants)}
+    if not usable:return {}
+    # A vocative can name either participant. A shared alias remains ambiguous.
+    local={name for name,ids in forms.items() if len(ids)==1 and ids<=participants}
+    protected={r['source_id'] for r in introductions.live(store,scope,temporary=p.get('temporary_mentions',())).values()}
+    for claim in listed_claims(store,scope):
+        if claim.get('payload') and _claim_entities(claim)-participants:
+            protected.update(r['source_id'] for r in claim.get('source_refs',[]))
+    out={}
+    for item in items:
+        view=item['view'];sid=item['id']
+        if sid in protected or view.get('role')!='user' or view.get('ephemeral'):continue
+        # A second, unrelated name or another bound role keeps the full gate.
+        terms={name for _,_,name in introductions.view_name_spans(view,forms)}-local
+        if not terms or not terms<=usable:continue
+        ids={eid for term in terms for eid in forms[term]}
+        if set(p['source_people'].get(sid,()))-participants!=ids:continue
+        out[sid]=sorted(terms)
+    return out
 
 
 def neighbors(store,scope,source_id,*,session_id,user_id,companion_id,channel,scene):
@@ -143,10 +199,10 @@ def candidates(p,raw):
     return rows
 
 
-def rank(query,rows,*,reranker=None,cache=None,limit=12,admission_rule=None):
+def rank(query,rows,*,reranker=None,cache=None,limit=12,admission_rule=None,lookup=False):
     """Provider protocol: rerank(query, [{id,text,kind}]) -> [{id,score}].
 
-    Scores rank candidates, not truth. Zero/negative scores mean no relevance.
+    Scores rank candidates, not truth. A directed lookup uses order alone.
     Invalid/failed results use the visible retrieval fallback, never another call.
     """
     unique={r['id']:r for r in rows};rows=list(unique.values())
@@ -174,9 +230,16 @@ def rank(query,rows,*,reranker=None,cache=None,limit=12,admission_rule=None):
                 ranked.sort(key=lambda r:(-r['rerank_score'],r['id']))
             except Exception as exc:error=type(exc).__name__;ranked=None
             if cache is not None:cache[key]=dict(ranked=deepcopy(ranked),error=error)
+    # Cache only provider output. An automatic search and a deliberate lookup
+    # in this turn may share scores but must make distinct admission decisions.
+    if lookup and rows and ranked==[]:
+        ranked=None
+        error='EmptyRanking'
     valid_ranking=ranked is not None
     admission={'status':'retrieval_fallback','calibrated':False}
-    if valid_ranking:
+    if lookup and valid_ranking:
+        admission=dict(status='order_only',scored=len(ranked),admitted=len(ranked),calibrated=False)
+    elif valid_ranking:
         calibrated_provider=getattr(reranker,'model_id',None)==rerank_admission.CALIBRATION['model']
         # Scores from another provider are not on the calibrated scale. Keep
         # its legacy positive-score contract visibly uncalibrated; the formal
@@ -205,3 +268,61 @@ def rank(query,rows,*,reranker=None,cache=None,limit=12,admission_rule=None):
         rerank_calls=calls,error_type=error,candidate_count=len(rows),selected_count=len(picked),
         background_omitted=max(0,len(background)-12),complete=len(picked)==len(rows),ranking_is_not_truth=True,
         literal_reserved=sum(bool(r.get('literal')) for r in picked.values()),admission=admission)
+
+
+def lookup_slots(store,scope,p,ordered,raw,limit,homonyms,refs,suppressed,ranking):
+    """Allocate the directed lookup budget after ranking, never grant a read.
+
+    Keep the same quiet and suppressed hints the old top-N would offer.
+    Preserve correction routes and the independent background lane. When
+    choices compete, prefer usable material over a pending identity check.
+    """
+    from .delivery import _package_people
+    from .store import RevisionConflict
+    eligible={r['item_id'] for r in ordered if r['kind']=='source'}-suppressed
+    items=[item for item in raw if item['id'] in eligible]
+    people=_people(store,scope,p,items) if items else {}
+    readings=literal_readings(store,scope,dict(p,source_people=people),items,homonyms)
+    views={item['id']:item['view'] for item in items}
+    status={}
+    def ready(ids):
+        required=frozenset(introductions.required_people(p,ids))
+        if not required:return True
+        if required not in status:
+            handles={k:v for k,v in refs.items() if k in required} if isinstance(refs,dict) else {}
+            try:introductions.authorize(store,scope,p,ids,handles)
+            except RevisionConflict:raise
+            except ValidationError:status[required]=False
+            else:status[required]=True
+        return status[required]
+
+    take=set();background=[]
+    usable=[];pending=[];seen={};counts=Counter()
+    for i,r in enumerate(ordered):
+        sid=r['item_id'];key=r['id']
+        if r['pinned']:
+            take.add(key)
+        elif r['background']:
+            background.append(key)
+        elif r['kind']=='quiet' or (r['kind']=='source' and sid in suppressed):
+            if i<limit:take.add(key)
+        elif r['kind']=='claim':
+            (usable if ready(_package_people(p['evidence_packages'][sid])) else pending).append(key)
+        elif sid in readings or ready(people[sid]):
+            # Match exact visible words only. One hook still points to exactly
+            # one original, with its own date, identity, scope and permissions.
+            view=views[sid]
+            label=(view['role'],view['speaker_id'],view['text'],tuple(people[sid]),
+                   tuple(readings.get(sid,())),view.get('channel'),view.get('scene'))
+            if label not in seen:
+                seen[label]=sid
+                usable.append(key)
+            counts[seen[label]]+=1
+        else:pending.append(key)
+    take.update((usable+pending)[:max(0,limit-sum(r['pinned'] for r in ordered))])
+    take.update(background[:12])
+    ranking['background_omitted']+=max(0,len(background)-12)
+    selected=[r for r in ordered if r['id'] in take]
+    ranking.update(selected_count=len(selected),complete=len(selected)==ranking['candidate_count'],
+                   literal_reserved=sum(bool(r.get('literal')) for r in selected))
+    return selected,{sid:n for sid,n in counts.items() if n>1 and 'source:'+sid in take}

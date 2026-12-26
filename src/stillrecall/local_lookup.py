@@ -22,6 +22,9 @@ def _cosine(vector, other):
         return 0
 
 
+_STORED_COSINE = _cosine
+
+
 def _interleave(lanes, limit):
     result=[];seen=set()
     for offset in range(max(map(len,lanes),default=0)):
@@ -41,7 +44,7 @@ def source_ids(store,scope,query,*,vector=None,model_id=None,exclude=()):
               if model_id is None or type(model_id) is str else None)
     if prepared is not None:
         latest,lexical,order=prepared
-        semantic=_source_semantic(store,scope,vector,model_id,order)
+        semantic=_source_semantic(store,scope,vector,model_id,order,limit=SOURCE_LIMIT)
         return _interleave([latest,lexical,semantic],SOURCE_LIMIT),set(latest)
     # Read only navigation fields, not the large delivery/exposure receipts.
     query="""SELECT id,json_extract(data,'$.text') AS text,
@@ -61,14 +64,21 @@ def source_ids(store,scope,query,*,vector=None,model_id=None,exclude=()):
     order={r['id']:i for i,r in enumerate(rows)}
     lexical=[(len(terms&_tokens(r['text'])),r['id']) for r in rows]
     lexical=[sid for score,sid in sorted(lexical,key=lambda x:(-x[0],order[x[1]])) if score]
-    semantic=_source_semantic(store,scope,vector,model_id,order)
+    semantic=_source_semantic(store,scope,vector,model_id,order,limit=SOURCE_LIMIT)
     return _interleave([latest,lexical,semantic],SOURCE_LIMIT),set(latest)
 
 
-def _source_semantic(store,scope,vector,model_id,order):
+def _source_semantic(store,scope,vector,model_id,order,*,limit=None):
+    """Full order unless the caller only consumes the first limit distinct IDs."""
     vectors=[]
     if vector is not None and model_id:
         direction=_vector(vector)
+        # Only SOURCE_LIMIT handles can leave this module. The complete scan
+        # below stays the reference path for dirty or unusual stored input.
+        if limit is not None:
+            from .vector_inputs import nearest
+            ranked=nearest(store,scope,direction,model_id,order,limit)
+            if ranked is not None:return ranked
         for r in workflow.records(store,scope,'source_embedding'):
             sid=r.get('source_id')
             if r.get('model_id')==model_id and sid in order:

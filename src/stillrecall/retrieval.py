@@ -50,15 +50,20 @@ def _time(value):
 def _vector(value):
     if not isinstance(value, (list, tuple)) or not value:
         raise ValueError("vectors must be nonempty lists or tuples")
-    if any(isinstance(x, bool) or not isinstance(x, (int, float)) for x in value):
-        raise ValueError("vectors must contain finite numbers")
-    result = tuple(float(x) for x in value)
-    if not all(math.isfinite(x) for x in result):
-        raise ValueError("vectors must contain finite numbers")
+    # JSON numbers take the fast path. Numeric subclasses may have unhashable types.
+    for x in value:
+        if type(x) is float or type(x) is int:
+            continue
+        if isinstance(x, bool) or not isinstance(x, (int, float)):
+            raise ValueError("vectors must contain finite numbers")
+    result = tuple(map(float, value))
     norm = math.hypot(*result)
     if not norm or not math.isfinite(norm):
+        # An infinite or NaN member also makes the norm non-finite.
+        if not all(map(math.isfinite, result)):
+            raise ValueError("vectors must contain finite numbers")
         raise ValueError("vectors must have a finite nonzero norm")
-    return tuple(x / norm for x in result)
+    return tuple([x / norm for x in result])
 
 
 def _claim_entities(claim):

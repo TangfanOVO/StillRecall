@@ -317,6 +317,8 @@ class MemoryStore:
         install_workflow_inputs(self)
         from .navigation_inputs import install as install_navigation_inputs
         install_navigation_inputs(self)
+        from .vector_inputs import install as install_vector_inputs
+        install_vector_inputs(self)
         from .stored_inputs import install as install_stored_inputs
         install_stored_inputs(self)
 
@@ -358,6 +360,9 @@ class MemoryStore:
                 if getattr(self,'_navigation_inputs_ready',False):
                     from .navigation_inputs import finish as finish_navigation_inputs
                     finish_navigation_inputs(self)
+                if getattr(self,'_vector_inputs_ready',False):
+                    from .vector_inputs import finish as finish_vector_inputs
+                    finish_vector_inputs(self)
                 self._db.execute("COMMIT")
             except Exception:
                 self._db.execute("ROLLBACK")

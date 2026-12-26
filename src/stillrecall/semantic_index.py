@@ -224,13 +224,23 @@ def _pending(store,scope,model_id,first='note',include_sources=False):
     queues=[notes,claims] if first=='note' else [claims,notes]
     if include_sources:
         views={s['id']:s for s in source_views(store,scope)}
-        for cache in workflow.records(store,scope,'source_embedding'):
-            if cache.get('status')!='indexed' or cache.get('model_id')!=model_id:continue
-            view=views.get(cache['source_id'])
-            if not view or source_digest(view)!=cache['content_digest']:
+        # Only materialize vector payloads that need invalidation. This is
+        # scoped to the current transaction, including another writer's changes.
+        metadata=store._db.execute(
+            "SELECT id,json_extract(data,'$.source_id'),json_extract(data,'$.content_digest') "
+            "FROM workflow_records WHERE scope_id=? AND kind='source_embedding' "
+            "AND json_extract(data,'$.status')='indexed' AND json_extract(data,'$.model_id')=?",
+            (scope,model_id)).fetchall()
+        have=set()
+        for key,sid,stamp in metadata:
+            view=views.get(sid)
+            if view and source_digest(view)==stamp:
+                if key==_key('source-vector',sid,model_id):have.add(sid)
+            else:
+                cache=workflow.read(store,scope,key)
                 cache.update(status='stale');cache.pop('vector',None)
-                workflow.write(store,scope,cache['id'],'source_embedding',cache)
-        sources=[('source',s) for s in views.values() if source_embedding(store,scope,s,model_id) is None]
+                workflow.write(store,scope,key,'source_embedding',cache)
+        sources=[('source',s) for s in views.values() if s['id'] not in have]
         queues=([sources]+queues) if first=='source' else queues+[sources]
     return [item for pair in zip_longest(*queues) for item in pair if item]
 
@@ -246,7 +256,7 @@ def run_once(store,scope,factory,*,now=None,limit=32,include_sources=False):
             dimensions=family['dimensions']
         # Recover the state as well as the lease. In particular, a process loss
         # on attempt three must expose an explicit retryable exhaustion state.
-        for task in workflow.records(store,scope,'embedding_task'):
+        for task in workflow.records_in_states(store,scope,'embedding_task',('running',)):
             if task.get('model_id')==mid and task.get('status')=='running' and task.get('lease_until',0)<=now:
                 task.update(status='exhausted' if task['attempts']>=MAX_ATTEMPTS else 'error',
                     error_type='LeaseExpired',next_attempt_at=now)

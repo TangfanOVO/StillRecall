@@ -436,7 +436,15 @@ class HostMemory:
 
     @_turn_inputs
     @read_phase.batch
-    def suggest(self,tid,*,now=None,identity_refs=None):
+    def suggest(self,tid,*,now=None,identity_refs=None,recall_mode='proactive',lookup_limit=2,homonyms=()):
+        # Host input only. Tool arguments never grant access or select the mode.
+        if recall_mode not in ('proactive','lookup') or type(lookup_limit) is not int or not 1<=lookup_limit<=6:
+            raise ValidationError('Choose proactive or lookup and a limit from 1 to 6')
+        lookup=recall_mode=='lookup'
+        if (not isinstance(homonyms,(tuple,list)) or len(homonyms)>8 or (homonyms and not lookup)
+                or any(not isinstance(x,str) or not 2<=len(x.strip())<=80 for x in homonyms)):
+            raise ValidationError('Use a short list of ambiguous words for directed lookup only')
+        homonyms=tuple(homonyms)
         self._query(tid)
         with self.store._lock:
             row=self._turn(tid)
@@ -446,13 +454,13 @@ class HostMemory:
             with self._view(row):
                 p=self._prepare(tid,row,now)
                 forms=introductions._name_forms(self.store,self.scope,p['entities'],p['identity_catalog'])
-                raw=discovery.sources(self.store,self.scope,p['query'],vector=p['query_vector'],model_id=p['embedding_model_id'],exclude={row['source_id']},literal_terms=forms)
+                raw=discovery.sources(self.store,self.scope,p['query'],vector=p['query_vector'],model_id=p['embedding_model_id'],exclude={row['source_id']},literal_terms=forms,lookup=lookup)
                 candidates=discovery.candidates(p,raw)
                 cache=row.setdefault('rerank_cache',{})
                 generation=row['generation']
                 if row.get('ranking_in_progress'):raise RevisionConflict('This turn is already ranking')
                 row['ranking_in_progress']=True
-        try:selected,ranking=discovery.rank(p['query'],candidates,reranker=self.reranker,cache=cache)
+        try:selected,ranking=discovery.rank(p['query'],candidates,reranker=self.reranker,cache=cache,lookup=lookup,limit=len(candidates) if lookup else 12)
         finally:
             with self.store._lock:row['ranking_in_progress']=False
         with self.store._lock:
@@ -460,14 +468,22 @@ class HostMemory:
             with self._view(row):
                 self.store.assert_revision(self.scope,p['revision'])
                 if row['generation']!=generation:raise RevisionConflict('Host context changed during ranking')
+                from .commitments import quiet_source_ids
+                raw_ids={r['item_id'] for r in selected if r['kind']=='source'}
+                repeats=[r for r in raw['items'] if r['id'] in raw_ids
+                         and source_recall.suppresses(self.store,self.scope,r['id'],p['query'])]
+                repeated={r['id'] for r in repeats}
+                timed_out=quiet_source_ids(self.store,self.scope)&raw_ids
+                occurrences={}
+                if lookup:
+                    selected,occurrences=discovery.lookup_slots(self.store,self.scope,p,selected,raw['items'],
+                        lookup_limit,homonyms,identity_refs,repeated|timed_out,ranking)
+                    raw_ids={r['item_id'] for r in selected if r['kind']=='source'}
+                    repeated&=raw_ids
+                    timed_out&=raw_ids
                 row['offered_claim_ids']={r['item_id'] for r in selected if r['kind']=='claim'}
                 row['offered_quiet_ids']={r['item_id'] for r in selected if r['kind']=='quiet'}
-                raw_ids={r['item_id'] for r in selected if r['kind']=='source'}
-                row['repeat_lookup_rows']=[r for r in raw['items'] if r['id'] in raw_ids
-                    and source_recall.suppresses(self.store,self.scope,r['id'],p['query'])]
-                repeated={r['id'] for r in row['repeat_lookup_rows']}
-                from .commitments import quiet_source_ids
-                timed_out=quiet_source_ids(self.store,self.scope)&raw_ids
+                row['repeat_lookup_rows']=[r for r in repeats if r['id'] in repeated]
                 repeated |= timed_out
                 ranking['commitment_timeout_suppressed_count']=len(timed_out)
                 raw_ids-=repeated
@@ -478,13 +494,15 @@ class HostMemory:
                 # An explicitly opened source can retain independently valid
                 # units after correction even when its old query terms vanish.
                 # Reproject now; never carry old text or a quiet-read grant.
-                for sid in sorted(row.get('requested_source_ids',set())-raw_ids):
+                for sid in sorted(set() if lookup else row.get('requested_source_ids',set())-raw_ids):
                     view=recaps.generation_source(self.store,self.scope,sid)
                     if view:row['raw_rows'].append(dict(id=sid,view=view,matched_by=['previous_read'],matched_query_terms=[]))
                 for item in row['raw_rows']:
                     if recaps.generation_source(self.store,self.scope,item['id'])!=item['view']:
                         raise RevisionConflict('Source policy changed during ranking')
                 self._retain_offered(row,p)
+                row['lookup_options']=dict(recall_mode=recall_mode,lookup_limit=lookup_limit,homonyms=homonyms)
+                row['literal_offers']={r['id'] for r in row['raw_rows'] if r['id'] in raw_ids}
                 from .host_context import collect,navigation,query_sets
                 context,core_ids,context_source_ids=collect(self.store,self.scope,p,identity_refs=identity_refs)
                 nav,nav_sources,nav_claims=navigation(p)
@@ -516,6 +534,8 @@ class HostMemory:
                     readable=dict(claim_ids=sorted(row['offered_claim_ids']),source_ids=sorted(row['offered_source_ids'])),
                     search_coverage={'sources':raw['coverage'],'ranking':ranking,'query_embedding_calls':p['diagnostics']['embedding_calls'],
                         'query_embedding_error':p['diagnostics']['embedding_error'],'no_match':not selected},generation_calls=0)
+                for hook in result['source_hooks']:
+                    if hook['id'] in occurrences:hook['occurrence_count']=occurrences[hook['id']]
                 # Eligibility uses sets. Hand back surviving hooks in discovery.rank
                 # order (including pinned corrections), before a host applies caps.
                 # Do not add any previously removed or suppressed candidate.
@@ -674,13 +694,21 @@ class HostMemory:
                         except RevisionConflict:raise
                         except ValidationError:
                             rejected.append(dict(kind='claim',id=cid,reason_code='source_context_unavailable'))
+                words=row.get('lookup_options',{}).get('homonyms',())
+                offered_raw=set(source_ids)&row.get('literal_offers',set())
+                readings=discovery.literal_readings(self.store,self.scope,p,
+                    [r for r in row.get('raw_rows',[]) if r['id'] in offered_raw],words)
                 for sid in dict.fromkeys(source_ids):
-                    if not authorized(p.get('source_people',{}).get(sid,[]),'source',sid):continue
+                    people=[] if sid in readings else p.get('source_people',{}).get(sid,[])
+                    if not authorized(people,'source',sid):continue
                     old=p['source_views'][sid]
                     current=(next((s for s in ephemeral.sources(self._private,self.store,self.scope) if s['id']==sid),None)
                              if old.get('ephemeral') else recaps.generation_source(self.store,self.scope,sid))
                     if current!=old:raise RevisionConflict('Raw evidence view changed')
                     sources[sid]=workflow.source_payload(current)
+                    if sid in readings:
+                        sources[sid]['literal_match']=dict(words=readings[sid],identity_confirmed=False,
+                            meaning='同一个词可能指不同事物。只按这句原话理解，人物关系另核。')
                     if old.get('ephemeral'):
                         row['host_sources'].update(current.get('host_source_fingerprints',{}))
                         if current['role']=='user':row['host_sources'][sid]=source_fingerprint(self.store,self.scope,sid)
@@ -699,7 +727,8 @@ class HostMemory:
                     from .host_context import exposure_sources
                     material['read_only_source_views']=exposure_sources(p,{cid for q in selected_sets for cid in q['claim_ids']} & packages.keys())
                 row.setdefault('read_ids',set()).update(packages)
-                row.setdefault('requested_source_ids',set()).update(set(source_ids)&set(sources))
+                if row.get('lookup_options',{}).get('recall_mode')!='lookup':
+                    row.setdefault('requested_source_ids',set()).update(set(source_ids)&set(sources))
                 result=dict(status='partial' if rejected and (packages or sources) else 'denied' if rejected else 'ready',
                     evidence=packages,sources=sources,rejected=rejected,generation_calls=0,
                     query_set_receipts=deepcopy(selected_sets),source_neighborhoods=[dict(n,neighbor_ids=[s for s in n['neighbor_ids'] if s in sources]) for n in neighborhoods])
@@ -945,7 +974,7 @@ class HostMemory:
             row.pop('recent_conversation',None)
             row.pop('recent_coverage',None)
             row['generation']+=1
-        return self.suggest(tid,now=now)
+        return self.suggest(tid,now=now,**row.get('lookup_options',{}))
 
     @_turn_inputs
     @read_phase.batch

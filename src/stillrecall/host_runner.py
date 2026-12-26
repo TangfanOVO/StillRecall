@@ -246,14 +246,14 @@ def _run_turn(adapter,tid,*,generate,transport,now,baseline_source_ids=None):
         packet=adapter.restart_context(tid,discarded_token=row['context_epoch'])
         refs=adapter.refreshed_identity_refs(tid,pending['identity_refs'])
         if refs:
-            refreshed=operation('refresh_binding',lambda:adapter.suggest(tid,identity_refs=refs))
+            refreshed=operation('refresh_binding',lambda:adapter.suggest(tid,identity_refs=refs,**row.get('lookup_options',{})))
             if refreshed is not None:packet=refreshed
         read_selection(adapter,tid,pending['replay_plan'],packet,operation,refreshed=True)
         ctx=dict(current_source=current_source(),memory=adapter.answer_materials(tid),tool_receipts=deepcopy(operations),action_receipts=deepcopy(pending['changes']))
         answer=infer('continuation',host_protocol.CONTINUE,ctx)
         if any(answer.get(k) for k in _ACTIONS):raise ValidationError('Continuation cannot request more mutations')
     else:
-        packet=adapter.suggest(tid)
+        packet=adapter.suggest(tid,**row.get('lookup_options',{}))
         plan=infer('plan',host_protocol.PLAN,dict(current_source=current_source(),memory=packet))
         if any(plan.get(k) for k in _ACTIONS):raise ValidationError('Plan selects materials; mutations belong to answer phase')
         refs=plan.get('identity_refs',{})
@@ -261,7 +261,7 @@ def _run_turn(adapter,tid,*,generate,transport,now,baseline_source_ids=None):
             quiet_ids={h['id'] for h in packet.get('quiet_hooks',[])}
             quiet=[r for r in plan.get('quiet_reads',[]) if isinstance(r,dict) and r.get('claim_id') in quiet_ids]
             operation('bind_people',lambda:adapter.bind_people(tid,plan['mentions'],quiet_reads=quiet))
-            refreshed=operation('refresh_binding',lambda:adapter.suggest(tid,identity_refs=refs))
+            refreshed=operation('refresh_binding',lambda:adapter.suggest(tid,identity_refs=refs,**row.get('lookup_options',{})))
             if refreshed is not None:packet=refreshed
         replay_plan=read_selection(adapter,tid,plan,packet,operation)
         if plan.get('answer_questions'):operation('clarification',lambda:adapter.answer_clarifications(tid,plan['answer_questions']))

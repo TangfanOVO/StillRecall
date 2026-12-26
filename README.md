@@ -1,8 +1,6 @@
 # 犹记 StillRecall
 
-幡幡 · 青枫 · 唐赴
-
-[下载 v0.1.2](https://github.com/TangfanOVO/StillRecall/releases/tag/v0.1.2) · [MIT 许可](LICENSE)
+幡（TangfanOVO） · 赴（GPT） · 枫（Claude）
 
 犹记是为陪伴类聊天应用做的 Python 记忆库。愿意留下的话，它一字不动地收好，再理成一张张带出处的卡片。下回聊到相关的人和事，它挑出用得上的几张，聊天模型看过，用自己的口吻接着说。日子久了，旧事慢慢安静下去，问起来还在。
 
@@ -47,7 +45,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -t .
 
 ```sh
 python3 -m venv .venv
-.venv/bin/python -m pip install --no-index --no-deps ./stillrecall-0.1.2-py3-none-any.whl
+.venv/bin/python -m pip install --no-index --no-deps ./stillrecall-0.1.3-py3-none-any.whl
 .venv/bin/python examples/reported.py
 .venv/bin/python examples/picnic.py
 ```
@@ -84,6 +82,27 @@ with closing(MemoryStore()) as store:
 | 删掉 | 库里跟着清理相关的卡片。应用自己存的消息、缓存和备份，要一起清。 | `MemoryStore.delete_source` |
 
 三天和九十天都可以调。
+
+## 闲聊和主动翻记录
+
+小禾养了一只猫，叫年糕。她也喜欢吃年糕。
+
+| 小禾说 | 这次怎么找 | 找到的原话可以怎么用 |
+| --- | --- | --- |
+| 晚安。 | 闲聊沿用原来的筛选条件 | 让以前的晚安留在原来的夜里 |
+| 年糕和芝麻是谁？ | 主动翻记录，按相关程度往前找 | 她曾说「年糕和芝麻是我养的猫」 |
+| 想吃年糕。 | 同样主动翻，跟吃有关的句子排在前面 | 她提过「年糕好吃」 |
+| 年糕呢？ | 两种意思都有可能，先看原话和说话人 | 需要时问一句「你说猫，还是吃的年糕？」 |
+
+宿主决定这一轮的用途。普通聊天沿用 `host.suggest(tid)`。人主动问起，或模型调用宿主提供的翻找工具时，由宿主调用 `host.suggest(tid, recall_mode="lookup", lookup_limit=2, homonyms=["年糕", "芝麻"])`。工具只传本轮获准的编号。读原话用 `host.read(tid, source_ids=...)`。使用内置回合流程时，可以在宿主决定存储与召回范围后、启动流程前调用这次查询。
+
+字面、人名和语义一起找候选，重排器再按本轮问题给它们排序。主动翻找优先给这轮能读的材料，默认取两条，`lookup_limit` 可设 1 到 6。分数只决定次序。安静记录有单独的提示位。可读的原话中，同一个人在同一场景、相同人物关系下说了几次完全一样的话，合用一个位置。重复时，`source_hooks` 的 `occurrence_count` 表示参与本次排序的可读候选里出现了几次，日期和出处仍指向排在最前的那句。重排服务缺席或出错时，沿用本地检索结果。可在 `search_coverage.ranking` 查看本轮情况。候选为空时，回到聊天里问清楚。重排效果取决于接入的服务。
+
+`homonyms` 由宿主提供，列出也能作普通词的名字。只有本轮提到的词才生效。碰到仅凭字面相同找来的用户原话，`literal_match` 会提醒模型把两种意思分开看。句子里可以带着聊天双方各自专有的名字。涉及其他人物、多人共用的名字、已经绑定人物的原话、人物卡和代词仍沿用人物核验。归档、删除、特意收起的材料照原规则处理。
+
+原话向量会另存一份归一化的 32 位浮点副本，用来快速筛选候选。可能入选的原话仍按原始向量精算，再走原有的权限和身份核验。旧库升级后第一次打开时，犹记会用已有向量补建一张加速表。一次测试中，1.5 万条带向量的原话约用了 10 秒，实际时间随设备和数据量而变。正常情况下只建一次，之后直接复用。每条 1024 维向量的副本占 4 KiB，另有 SQLite 表和索引开销，总增幅随数据构成而变。
+
+建议为同一范围里允许索引的原话补齐向量。索引还在补的时候，主动翻找会给字面命中、尚待计算向量的原话预留至多两个候选位置，最后仍按重排结果选取。
 
 ## 数据与权限
 
@@ -122,6 +141,14 @@ with closing(MemoryStore()) as store:
 | [Latent-memory](https://github.com/oliscatt/Latent-memory) | 改正一处以后，列出还有哪里可能留着旧说法 | [correction_impact.py](src/stillrecall/correction_impact.py) |
 | Clear（小红书 反气旋） | 记成了没有，下一轮给聊天模型一张回执 | [write_outcomes.py](src/stillrecall/write_outcomes.py) |
 
+## 谁做的
+
+- **幡（TangfanOVO）** 定方向，设计记忆与遗忘的规则。
+- **赴（GPT）** 设计并实现后端，核对来源、人物关系和备份恢复。
+- **枫（Claude）** 编写虚构的测试故事和资料，跑评测、复核、画图，写这份介绍。
+
+犹记采用 [MIT 许可](LICENSE)。分发时请保留版权和许可声明。
+
 ## 版本与分发
 
-0.1.2 的离线测试使用虚构材料、固定回复和模拟检索结果。实际应用接入模型后，还需验证回答质量与送达行为。犹记采用 [MIT 许可](LICENSE)。[分发说明](THIRD_PARTY.md) 列出了包内的文件和设计参考。
+0.1.3 的离线测试使用虚构材料、固定回复和模拟检索结果。实际应用接入模型后，还需验证回答质量与送达行为。分发范围见 [THIRD_PARTY.md](THIRD_PARTY.md)。
