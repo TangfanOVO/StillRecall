@@ -1,0 +1,127 @@
+# 犹记 StillRecall
+
+幡幡 · 青枫 · 唐赴
+
+[下载 v0.1.2](https://github.com/TangfanOVO/StillRecall/releases/tag/v0.1.2) · [MIT 许可](LICENSE)
+
+犹记是为陪伴类聊天应用做的 Python 记忆库。愿意留下的话，它一字不动地收好，再理成一张张带出处的卡片。下回聊到相关的人和事，它挑出用得上的几张，聊天模型看过，用自己的口吻接着说。日子久了，旧事慢慢安静下去，问起来还在。
+
+> 小禾说「小满说她想去看海。她后来有没有去，我还没问。」
+>
+> 隔了一阵，聊到小满，聊天模型可以接一句「你说小满想去看海，后来她去了吗？」
+
+犹记记得想去看海的是小满，这话是小禾转述的，去了没有还不知道。
+
+<picture>
+  <source media="(max-width: 700px)" srcset="docs/stillrecall-tall.jpg">
+  <img src="docs/stillrecall-wide.jpg" alt="犹记怎么运行：听见、整理、核对、想起、开口、发出，六步跟着小禾的一句话走完。日子久了以后，记忆会淡下去、收起来、改过来，也可以删掉。每一步的接口在下面的表里。">
+</picture>
+
+[查看竖版图](docs/stillrecall-tall.jpg) · [查看宽版图](docs/stillrecall-wide.jpg)
+
+## 它会记些什么
+
+例子都是编的。小禾在聊天，小满是她的朋友。
+
+| | 小禾说 | 犹记记下 |
+| --- | --- | --- |
+| 事实 | 小满说她想去看海。 | 小满想去看海，听小禾说的 |
+| 态度 | 我喜欢小满烤的栗子，就是壳难剥。 | 小禾喜欢小满烤的栗子，嫌壳难剥 |
+| 事件 | 周六我和小满见面了。 | 那个周六，小禾和小满见了面 |
+| 约定 | 我和小满说好了，周三我把伞还给她。 | 小禾答应周三把伞还给小满。后来还了没有，等下次聊 |
+| 还没答案的事 | 她后来有没有去，我还没问。 | 留一个问号，等下次说起 |
+
+真发生过的事、梦、故事和假设，各放各的地方。
+
+## 从空库试用
+
+使用 Python 3.10 或更高版本，环境里需要可用的时区数据和支持 JSON 函数的 SQLite。下列命令在解压后的源码根目录运行。示例只用虚构内容和内存数据库，程序退出后数据随之释放。两个例子都可以离线运行。
+
+```sh
+PYTHONPATH=src python3 examples/reported.py
+PYTHONPATH=src python3 examples/picnic.py
+PYTHONPATH=src python3 -m unittest discover -s tests -t .
+```
+
+有配套 wheel 时，把 wheel 放在源码根目录。在 macOS 或 Linux 上可以这样安装。
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install --no-index --no-deps ./stillrecall-0.1.2-py3-none-any.whl
+.venv/bin/python examples/reported.py
+.venv/bin/python examples/picnic.py
+```
+
+Windows 上将 `.venv/bin/python` 换成 `.venv\Scripts\python.exe`。要从源码构建 wheel，可在装有 uv 的环境运行 `uv build --wheel`。
+
+- [转述与部分事实](examples/reported.py) 用写好的模型回包展示抽取、复核和提交。你会看到一条能留下的事实和一个单独保留的疑问。
+- [见面与归档](examples/picnic.py) 从一条已经人工核对的事实开始，展示聊天应用如何取回来源。归档后日常候选为 0，包含归档的查询仍能找到 1 条。
+
+包名和导入名都是 `stillrecall`。从 0.1.1 换过来的应用，需要将 Python 导入路径 `companion_memory` 改为 `stillrecall`。原生快照沿用已有的格式标识。
+
+```python
+from contextlib import closing
+from stillrecall.store import MemoryStore
+
+with closing(MemoryStore()) as store:
+    store.create_scope("demo", "user")
+    store.add_entity("user", "demo", "小禾")
+    store.add_entity("bot", "demo", "聊友", "companion")
+```
+
+## 图里的每一步，从哪里接
+
+| 步骤 | 你的应用做什么 | 入口 |
+| --- | --- | --- |
+| 1 听见 | 交来原话、说话的人、时间和消息编号，再按用户的意思，分别定下存不存、这一轮翻不翻旧事。 | `HostMemory.stage`、`decide` |
+| 2 整理 · 3 核对 | 接上抽取和复核用的模型，攒一批，后台跑。程序逐字核对引文，转述、修订这类再请模型审一遍。 | `batching.run_once`，或 `intake.extract_and_review`、`intake.decide_batch` |
+| 4 想起 | 按字面和人名找，接上向量还能按意思找。找到的再核一遍人物、来源、版本和范围。一次最多翻开六条，卡片、原话和特意翻的旧记录一起算。 | `HostMemory.suggest`、`bind_people`、`read` |
+| 5 开口 | 接上聊天模型，用你们自己的人设说话。 | `host_runner.run_turn` |
+| 6 发出 | 先登记，再发送，发完用同一次的编号回来确认。不确定发出去没有，就先查发送记录。 | `HostMemory.begin_send`、`confirm_send` |
+| 淡下去 | 说过一次，从确认发出那刻起，三天内不主动重提。一张卡最新的原话满九十天，就等人问起再翻。 | `surfacing.DEFAULT_POLICY`、`surfacing.plan` |
+| 收起来 | 把一张卡收起，或者放回来。 | `MemoryStore.set_policy` |
+| 改过来 | 记错了用 `correction`，后来变了用 `change`。也可以整条撤回。 | `MemoryStore.revise_claim`、`retract_claim` |
+| 删掉 | 库里跟着清理相关的卡片。应用自己存的消息、缓存和备份，要一起清。 | `MemoryStore.delete_source` |
+
+三天和九十天都可以调。
+
+## 数据与权限
+
+`MemoryStore()` 默认在内存中运行，传入文件路径即可持久化。文件含有明文和索引，应用负责访问控制、身份验证、备份与留存。把账号、发言人和可用范围绑定在可信端。给模型的工具只接受本轮获准的编号。
+
+按允许互读的范围分配独立数据库和 `scope`。同一范围里的多个频道可能共享近期原话。索引开关管理搜索，摘要开关管理摘要。私密临时对话用 `private=True` 和 `storage="ephemeral"`，按当轮需要设置 `allow_recall`。
+
+日常聊天通过 `HostMemory` 读取，管理端可用 `eligible_claims` 检查状态。旧摘要先核对来源和可见范围，再交给 `legacy_intake.stage`。待核摘要可能进入后台模型的比对材料。整理本人旧话用 `legacy_intake.queue_originals`，助手发言另核送达依据。各产品的数据库映射和迁移流程由应用单独维护。
+
+## 模型接口
+
+核心只依赖标准库。模型、向量服务、鉴权、费用上限和消息传输由应用提供。接入外部服务前先明确哪些内容允许发送。可先用 [离线测试](tests/test_host_discovery.py) 中的固定向量与重排器验证调用顺序。
+
+- 抽取和复核对象提供 `model_id` 与 `generate(system, user)`。参数和返回值都是字符串，具体 JSON 结构见转述示例及 `intake.py`。
+- 向量对象提供 `model_id`、`dimensions` 和 `embed(texts)`，按输入顺序返回等维数值向量。写入和查询使用同一向量空间。更换模型后重建对应索引。旧原话是否可以建索引由应用明确控制。
+- 重排对象提供 `model_id` 和 `rerank(query, documents)`，按文档编号给出 `id` 与 `score`。现有主动召回阈值有适用的模型与任务配置，换模型需要独立校准。
+
+这个仓库提供可嵌入的 Python 后端。启动网页、登录账号和接收手机消息由使用它的聊天应用完成。
+
+## 恢复备份和核对人物
+
+用 `checkpoints.capture` 保存快照，由应用在备份目录以外独立保存最新的 `head`，删除或纠正后也要更新。恢复时给 `checkpoints.restore` 传入这份可信的 `expected_head`。把快照还原到一个全新的文件，关库再打开，读回事实和原话，并比较最新的 `head`。0.1.0 已保存的原生快照仍然可用。如果旧版还原的文件打开失败，保留原文件，从快照另建新库。带有专用存档或迁移标记的快照交给原应用处理。
+
+问「她借走了什么？我的木印放在哪儿？」时，近期提到的人可以作为「她」的候选。读到更早的人物记录，也要核对那个人在这一轮的引用。指向尚待确认时，借东西的事先留空，木印的位置仍可单独取出。犹记核对材料上的人物编号。判断口语里的指代仍需应用提供本轮提议。
+
+## 我们学过谁
+
+犹记的代码是自己写的。有六处，是看了别人的做法才补上的，记在这里，谢谢他们。
+
+| 跟谁学的 | 学到什么 | 在犹记的哪里 |
+| --- | --- | --- |
+| [Aelios](https://github.com/wusaki0723/Aelios) | 给一件事搭几座小桥，换个说法也有机会找到 | [retrieval_bridges.py](src/stillrecall/retrieval_bridges.py) |
+| [SullyOS](https://github.com/qegj567-cloud/SullyOS) | 一句话问了两件事，就分开找 | [query_routes.py](src/stillrecall/query_routes.py) |
+| [Paramecium](https://github.com/Shitsuten/paramecium) | 聊友自己的上一句，也能帮着找线索 | [query_routes.py](src/stillrecall/query_routes.py) |
+| [lmc-5](https://github.com/wuxuyun0606-collab/lmc-5) | 人名和具体的词单独留一条路，直接去原话里找 | [discovery.py](src/stillrecall/discovery.py) |
+| [Latent-memory](https://github.com/oliscatt/Latent-memory) | 改正一处以后，列出还有哪里可能留着旧说法 | [correction_impact.py](src/stillrecall/correction_impact.py) |
+| Clear（小红书 反气旋） | 记成了没有，下一轮给聊天模型一张回执 | [write_outcomes.py](src/stillrecall/write_outcomes.py) |
+
+## 版本与分发
+
+0.1.2 的离线测试使用虚构材料、固定回复和模拟检索结果。实际应用接入模型后，还需验证回答质量与送达行为。犹记采用 [MIT 许可](LICENSE)。[分发说明](THIRD_PARTY.md) 列出了包内的文件和设计参考。
