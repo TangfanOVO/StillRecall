@@ -10,7 +10,7 @@ import math
 import re
 
 from .store import ValidationError, RevisionConflict
-from . import self_evidence
+from . import event_evidence, self_evidence
 
 
 ISSUE_CODES = frozenset({"unknown_entity", "ambiguous_reference", "correction_requires_review",
@@ -65,8 +65,8 @@ _STANCE_SCOPE = """
 本人偏好按对象分开提取。先看完整原话中谁在说、谁认同。反问、转述、引用、假设本身只留在原话，不能据此新增、重申、修改或撤回本人喜好，也不推断相反喜好。逐条引用独立自述，保留主语、否定、条件和程度。引号内的作品名可作对象。同句里明确表达的其他偏好和后来本人独立表态照常提取，逐条审核。
 态度范围与原因分开核对：holder/target是归属对象，aspect只保留原文明说的评价范围或适用条件，reason只记明确缘由。对人的喜恶后面解释原因，不自动收窄成只评价那个行为；只评价作品/做法或有条件的态度，也不能扩大成对整个人。没有明确aspect可省略，不用原因补齐字段。原因未知不删已知喜恶，方面未知不猜更广范围。审核核对候选是否无据收窄或扩大，错误按unsupported_content处理，不在审核回包中暗改候选，也不为此要求用户每条确认。
 """
-_EXTRACT += _STANCE_SCOPE
-_REVIEW += _STANCE_SCOPE
+_EXTRACT += _STANCE_SCOPE + event_evidence.PLAN
+_REVIEW += _STANCE_SCOPE + event_evidence.REVIEW
 
 
 class _BadFormat(ValueError):
@@ -275,7 +275,7 @@ def _detach_reasons(candidate,keys,batch_id,reason_code):
     return candidate
 
 
-def _extract(raw, store, scope_id, batch_id, sources, known,*,identity_bindings=None,external_reason_keys=(),commitment_formations=None):
+def _extract(raw, store, scope_id, batch_id, sources, known,*,identity_bindings=None,external_reason_keys=(),commitment_formations=None,manual=False,standalone_keys=()):
     data = _parse(raw, "intake_extract", {"candidates", "issues"}, "cannot_extract")
     if not isinstance(data["candidates"], list) or len(data["candidates"]) > 16:
         raise _BadFormat("invalid_candidate_count")
@@ -283,6 +283,10 @@ def _extract(raw, store, scope_id, batch_id, sources, known,*,identity_bindings=
     dropped_issues=[]
     unasserted = set()
     issues = _issues(data["issues"], sources, allow_candidate_keys=True)
+    names = {}
+    if any(isinstance(r, dict) and r.get('kind') in ('event', 'fact') for r in data["candidates"]):
+        names = {e["id"]: e["name"] for e in store.list_entities(scope_id)
+                 if e.get("name") and e["kind"] in ("person", "companion")}
     for row in data["candidates"]:
         candidate, issue = _candidate(row, sources, known,commitment_formation=(commitment_formations or {}).get(row.get("key")) if isinstance(row,dict) else None)
         if candidate is not None:
@@ -294,7 +298,9 @@ def _extract(raw, store, scope_id, batch_id, sources, known,*,identity_bindings=
                 and any(d["field"] == "subject_id" and d["entity_id"] == subject for d in bindings)
                 and all(sources[r["source_id"]]["role"] == "user"
                         and sources[r["source_id"]]["speaker_id"] != subject for r in candidate["source_refs"]))
-            if not third_party and not self_evidence.bind(candidate, sources, store, scope_id):
+            if (not event_evidence.bind(candidate, sources, manual=manual, names=names, bindings=bindings,
+                                        standalone=candidate["key"] in standalone_keys)
+                    or not third_party and not self_evidence.bind(candidate, sources, store, scope_id)):
                 unasserted.add(candidate["key"])
                 issue = {"reason_code": "not_a_memory", "source_refs": candidate["source_refs"]}
         if row["key"] in keys:
@@ -473,7 +479,7 @@ def decide_batch(store, scope_id, batch_id, *, expected_revision, decisions, rev
 
 
 def extract_and_review(store, scope_id, envelopes, *, batch_id, expected_revision,
-                       extractor, reviewer=None, retry=False):
+                       extractor, reviewer=None, retry=False, _manual=True):
     """Model work may block, but no SQLite transaction is held across a call.
 
 Same-input replays return the persistent batch without regenerating. Explicit
@@ -503,7 +509,7 @@ restarted. The trusted host owns sender attribution and all input permissions.
                    "entities": [{"entity_id": e["id"], "name": e["name"], "kind": e["kind"]} for e in entities]}
         store.assert_revision(scope_id, batch["processing_revision"])
         extraction = _stage(extractor, "intake_extract", _EXTRACT, context,
-            lambda raw: _extract(raw, store, scope_id, batch_id, sources, {e["id"] for e in entities}), diagnostics,
+            lambda raw: _extract(raw, store, scope_id, batch_id, sources, {e["id"] for e in entities}, manual=_manual), diagnostics,
             lambda: store.assert_revision(scope_id, batch["processing_revision"]))
         store.assert_revision(scope_id, batch["processing_revision"])
         checks = self_evidence.checklist(extraction["candidates"], sources, store, scope_id)

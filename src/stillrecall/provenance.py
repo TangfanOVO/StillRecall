@@ -1140,7 +1140,10 @@ def for_claim(store, scope, claim, source):
         if not _legacy_supported(store,scope,source):return False
     field={'commitment':'promiser_id','stance':'holder_id','fact':'subject_id'}.get(claim.get('kind'))
     if source.get('delivery_stage')=='written_to_socket' or source.get('migration_original'):
-        # The existing intake reviewer can admit only the AI's own expression.
+        if claim.get('kind') == 'event':
+            from .event_evidence import reviewed_reply
+            return reviewed_reply(store, scope, claim, source)
+        # In all other cases the AI can only attest to its own expression.
         # This same program guard applies on every read, including old cards.
         return bool(field and claim.get('basis')=='direct'
                     and claim.get('payload',{}).get(field)==source.get('speaker_id'))

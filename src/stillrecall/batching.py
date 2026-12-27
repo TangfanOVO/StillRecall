@@ -344,6 +344,7 @@ def _parse_plan(data, store, scope, batch_id, sources, existing, entities,*,part
             intake._scope_keys(issue['candidate_keys'], keys)
     candidates, valid, errors = [], {}, []
     unavailable={}
+    reply_sources = {}
     independent={c['key'] for c in raw if intake._independent_stance(c,sources)}
     for group in _groups(raw, decisions,independent_keys=independent):
         try:
@@ -354,10 +355,31 @@ def _parse_plan(data, store, scope, batch_id, sources, existing, entities,*,part
             formations.update({c['key']:decisions[c['key']]['formation_source_refs'] for c in group if c.get('kind')=='commitment' and 'formation_source_refs' in decisions[c['key']]})
             bindings={}
             group=[introductions.bind_candidate(store,scope,c,bindings=bindings,participants=participants) for c in group]
+            replies = {}
+            for i, row in enumerate(group):
+                if decisions[row['key']].get('relation') == 'new' and not bindings.get(row['key']):
+                    group[i], pair = intake.event_evidence.prepare_reply(
+                        store, scope, row, sources, participants, (e.get('name') for e in entities))
+                    if pair:
+                        replies[row['key']] = pair
             extracted = intake._extract(_dump({'schema_version':1, 'candidates':group, 'issues':[]}),
                 store, scope, batch_id, sources, {e['id'] for e in entities}|set(participants),identity_bindings=bindings,
-                external_reason_keys=keys if all(c['key'] in independent for c in group) else (),commitment_formations=formations)
-            checked = {c['key']: _decision(decisions[c['key']], c, existing,sources,contexts=contexts) for c in extracted['candidates']}
+                external_reason_keys=keys if all(c['key'] in independent for c in group) else (),commitment_formations=formations,
+                standalone_keys={c['key'] for c in group if len(group) == 1 and len(raw) == 1
+                                 and decisions[c['key']].get('relation') == 'new' and not data.get('reason_links')})
+            for c in extracted['candidates']:
+                if c['key'] in replies:
+                    question, action = replies[c['key']]
+                    c['payload']['action'] = action
+                    c['source_refs'].insert(0, dict(source_id=question['id'], quote=question['text']))
+                    reply_sources[question['id']] = question
+            evidence = {**sources, **reply_sources} if replies else sources
+            checked = {c['key']: _decision(decisions[c['key']], c, existing,evidence,contexts=contexts) for c in extracted['candidates']}
+            # An unsupported event must not silence an invalid change date.
+            for c in group:
+                if (c['key'] not in checked and c.get('kind') in ('event', 'fact')
+                        and decisions[c['key']].get('relation') == 'change'):
+                    _decision(decisions[c['key']], c, existing, sources, contexts=contexts)
         except (ValueError, TypeError, KeyError, intake._BadFormat) as exc:
             from .commitments import ReviewPending
             if isinstance(exc,ReviewPending):
@@ -381,6 +403,11 @@ def _parse_plan(data, store, scope, batch_id, sources, existing, entities,*,part
             for key in list(c['payload'].get('reason_keys',[])):
                 if key not in valid:c=intake._detach_reasons(c,[key],batch_id,unavailable.get(key,'reason_not_published'))
             candidates[index]=c
+    for c in candidates:
+        for ref in c['source_refs']:
+            sid = ref['source_id']
+            if sid in reply_sources:
+                sources.setdefault(sid, reply_sources[sid])
     return {'candidates':candidates, 'issues':issues, 'errors':errors}, valid
 
 
@@ -1094,6 +1121,9 @@ def run_once(store, scope, model_factory, *, now=None, clarification_ids=(), job
         failure_stage = 'candidate_validation'
         extract, decisions = _parse_plan(data, store, scope, batch_id, sources, existing, entities,contexts=history_contexts['items'],
             participants=(pending[0]['user_id'],pending[0]['companion_id']))
+        # Include cross-batch questions in the normal freshness and erasure checks.
+        source_versions.update({sid: s['version'] for sid, s in sources.items() if sid not in source_versions})
+        receipt['source_versions'].update(source_versions)
         for c in extract['candidates']:
             if c['kind']=='commitment' and decisions[c['key']]['relation']=='defer':
                 commitment_blocked[c['key']]='commitment_target_unresolved'
@@ -1961,7 +1991,7 @@ _PROMPT += "\n集合介绍合同：原句用一个共同姓名介绍多个人时
 _REVIEW += "\nattention_policy targets里的context_quote表示独立完整原话语境；必须同次核对其主语、否定、条件、指代、转述来源，不得批准删限定或跨其他事件的裁句。字对得上不等于语义独立，不合格拒绝该policy提案；该字段不授权主动提及，只帮助日后用户精确点问时展示同一事件。"
 
 
-_REVIEW += intake._STANCE_SCOPE
+_REVIEW += intake._STANCE_SCOPE + intake.event_evidence.REVIEW
 _FIELD_CONTEXT = """
 非quotation的独立字段，其source_refs可额外给context_quote：一段包含quote、足以完整支持该字段且保留主体/否定/条件/转述归属/必要指代的连续逐字原话。它必须位于该claim的原引用范围内且唯一定位；不要只摘程度词、删条件或把原因硬拼入独立证明。程序不按标点猜语义。只在确有完整独立单位时给，不确定省略并沿用原完整语境，不用泛泛的independent声明代替范围。
 只有本次独立审核在qualifier_assessments中明确复核该context_quote并把field列入qualifier_fields，才能采用这个字段边界；提取器的提议或只approve字段不算认证。quotation不能使用context_quote，linked/pending也不能借此解锁。字段边界仅用于该字段权限核验，不授权显示整段原话或相邻字段，不解除纠错、少提、撤回、归档或旧依赖guard。旧记录没有认证范围就继续保守，不自动裁句回填。
@@ -2006,7 +2036,7 @@ _REVIEW += commitment_candidates.PROMPT
 
 # intake 整份拒收。收尾规则放在两条计划提示里来源回想那段（保留定义，旧测试要求它在最末尾）的紧前面；
 # 解析器照旧整份拒收，不从多份里挑。
-_PLAN_FINAL_ONLY = "\n交出前先逐条核对引文和来源；只交核完的最终一版：一个JSON对象，到最外层右花括号结束，无Markdown围栏、前后解释、更正说明或第二份结果。\n"
+_PLAN_FINAL_ONLY = intake.event_evidence.PLAN + "动作和事实对象保持来源语言与原词，逐字从自己的引文中选取，不翻译或自造细节。\n交出前先逐条核对引文和来源；只交核完的最终一版：一个JSON对象，到最外层右花括号结束，无Markdown围栏、前后解释、更正说明或第二份结果。\n"
 _PROMPT = _PROMPT.removesuffix(source_recall.PROMPT) + _PLAN_FINAL_ONLY + source_recall.PROMPT
 _HISTORICAL_PROMPT = _HISTORICAL_PROMPT.removesuffix(source_recall.PROMPT) + _PLAN_FINAL_ONLY + source_recall.PROMPT
 

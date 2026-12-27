@@ -233,7 +233,7 @@ def process_turn(store, scope_id, envelopes, *, batch_id, expected_revision,
     relation_reviewer = relation_reviewer or reviewer
     batch = intake.extract_and_review(store, scope_id, envelopes, batch_id=batch_id,
         expected_revision=expected_revision, extractor=extractor, reviewer=reviewer,
-        retry=retry and _intake_failed(store, scope_id, batch_id))
+        retry=retry and _intake_failed(store, scope_id, batch_id), _manual=False)
     batch_id = batch["batch_id"]
     previous = batch.get("automatic")
     if previous and (not retry or previous["status"] not in {"system_pending", "partial"}):
