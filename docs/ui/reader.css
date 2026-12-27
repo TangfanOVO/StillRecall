@@ -1,0 +1,349 @@
+:root {
+  --paper-ink: #ecf1fa;
+  --quiet: #acb9c9;
+  --line: #b5d3fa32;
+  --blue: #a4c6e9;
+  --wash: #8ab6e311;
+  --bg: #101723;
+  color-scheme: dark;
+}
+html.pg-w {
+  --bg: #f1f5fa;
+  --fg: #162939;
+  --paper-ink: #182f47;
+  --quiet: #506680;
+  --blue: #315f86;
+  --line: #33618c32;
+  --wash: #739ec01c;
+  color-scheme: light;
+}
+body {
+  background: radial-gradient(ellipse at 26% 40%, var(--wash), transparent 65%), var(--bg);
+}
+.wrap {
+  max-width: 870px;
+  padding-block: 20px 22px;
+}
+.mast,
+footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  color: var(--quiet);
+  font-size: 12px;
+  letter-spacing: 0.12em;
+}
+.mast {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 14px;
+  margin-bottom: 18px;
+}
+.mast h1 {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font: 400 27px/1.4 var(--serif);
+  margin: 0;
+  color: var(--paper-ink);
+  letter-spacing: 0.16em;
+}
+.mast i {
+  font:
+    italic 19px Georgia,
+    serif;
+  letter-spacing: 0.015em;
+  color: var(--blue);
+}
+.mast span {
+  opacity: 0.6;
+  margin: 0 5px;
+}
+footer {
+  margin-top: 20px;
+  border-top: 1px solid var(--line);
+  padding: 16px 0 0;
+  letter-spacing: 0.02em;
+  font: 12px/1.6 var(--serif);
+  flex-wrap: wrap;
+}
+.wrap .tbar {
+  margin: 0 auto 8px;
+  padding: 4px;
+  gap: 6px 12px;
+  box-shadow: 0 3px 14px rgba(29, 54, 86, 0.05);
+}
+.wrap .duorow {
+  gap: clamp(14px, 4.8vw, 54px);
+}
+#reader {
+  min-width: 0;
+  flex: 1 1 0;
+  color: var(--paper-ink);
+  max-width: 374px;
+  scroll-margin-top: 122px;
+  padding: 16px 0;
+}
+#reader [hidden] {
+  display: none !important;
+}
+#reader button {
+  cursor: pointer;
+  border: 0;
+  background: none;
+  color: inherit;
+  padding: 0;
+}
+#reader :focus-visible,
+.tbar button:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 3px;
+}
+#reader h2:focus {
+  outline: none;
+}
+#reader .lookup {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  padding: 0 16px;
+  color: var(--blue);
+}
+#reader input {
+  font: 15px/1.6 var(--sans);
+  color: var(--paper-ink);
+  min-width: 0;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 10px 0;
+  outline: 0;
+}
+#reader .lookup:focus-within {
+  border-color: var(--blue);
+}
+#reader input::placeholder {
+  color: var(--quiet);
+  opacity: 0.95;
+}
+#reader :is(.caption, .relation, .paging) {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font: 13px/1.5 var(--sans);
+  color: var(--blue);
+  letter-spacing: 0.065em;
+}
+#reader .caption {
+  margin: 24px 0 8px;
+  min-height: 32px;
+}
+#reader h2 {
+  margin: 0;
+  font: 400 clamp(23px, 2.6vw, 28px)/1.6 var(--serif);
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+#reader #hint {
+  margin: 12px 0 30px;
+  font: 14px/1.8 var(--sans);
+  color: var(--quiet);
+}
+#reader .relation {
+  border-bottom: 1px solid var(--blue);
+  padding: 0 0 10px;
+}
+#reader #num {
+  font-variant-numeric: tabular-nums;
+}
+#reader .entry {
+  display: grid;
+  grid-template-columns: 4.6em 1fr auto;
+  gap: 8px;
+  align-items: baseline;
+  width: 100%;
+  text-align: left;
+  min-height: 48px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+  font: 15px/1.65 var(--serif);
+  transition: background 0.15s;
+}
+#reader .entry span:first-child {
+  font: 12px/1.6 var(--sans);
+  color: var(--quiet);
+}
+#reader .entry span:nth-child(2) {
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+#reader button.entry::after {
+  content: "›";
+  font:
+    19px Georgia,
+    serif;
+  color: var(--blue);
+}
+#reader .paging {
+  margin: 8px 0;
+}
+#reader .paging button,
+#reader #return {
+  min-height: 34px;
+  min-width: 56px;
+}
+#reader button:disabled {
+  cursor: default;
+  opacity: 0.42;
+}
+#reader button:enabled:hover {
+  background: var(--wash);
+}
+@media (min-width: 761px) {
+  .duorow.tune:not(.float) > #reader {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  .wrap {
+    padding: 14px max(12px, env(safe-area-inset-left)) 26px;
+  }
+  .mast {
+    padding: 0 4px 9px;
+    margin-bottom: 10px;
+    font-size: 11px;
+    letter-spacing: 0.03em;
+  }
+  .mast h1 {
+    font-size: 22px;
+    gap: 7px;
+  }
+  .mast i {
+    font-size: 16px;
+  }
+  .mast span {
+    margin: 0 2px;
+  }
+  .wrap .tbar {
+    gap: 5px 8px;
+    top: 4px;
+    justify-content: center;
+    max-width: 390px;
+    width: 100%;
+    margin-bottom: 2px;
+    border-radius: 22px;
+  }
+  .wrap .tbar .seg button {
+    padding: 0 clamp(8px, 2.8vw, 13px);
+    font-size: 13px;
+  }
+  .wrap .tbar .seg.pick {
+    width: 100%;
+    display: flex;
+  }
+  .wrap .tbar .seg.pick button {
+    flex: 1;
+    white-space: nowrap;
+    padding: 0 6px;
+  }
+  .wrap .duorow {
+    flex-direction: column;
+    align-items: center;
+    gap: 0;
+  }
+  .wrap .duorow:not(.pair) > .duo {
+    flex: 0 0 auto;
+    width: min(100%, 360px);
+  }
+  #reader {
+    width: 100%;
+    flex: 0 0 auto;
+    padding: 12px 8px;
+  }
+  #reader input {
+    font-size: 16px;
+  }
+  #reader .caption {
+    margin-top: 15px;
+  }
+  #reader #hint {
+    margin: 8px 0 20px;
+  }
+  footer {
+    justify-content: center;
+    font-size: 11px;
+  }
+}
+@media (max-width: 350px) {
+  .wrap .tbar {
+    gap: 4px;
+  }
+  .wrap .tbar .seg button {
+    padding: 0 7px;
+    font-size: 12px;
+  }
+  .mast {
+    font-size: 10px;
+  }
+  .mast h1 {
+    font-size: 20px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #reader *,
+  .tbar *,
+  body {
+    transition: none !important;
+  }
+}
+.mast a {
+  color: var(--blue);
+  text-decoration: none;
+}
+.mast a:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.instruction {
+  margin: 14px auto 4px;
+  text-align: center;
+  font: 14px/1.6 var(--serif);
+  letter-spacing: 0.08em;
+  color: var(--blue);
+}
+.instruction span {
+  display: inline-block;
+  color: var(--quiet);
+  font: 12px/1.5 var(--sans);
+  letter-spacing: 0.04em;
+}
+.instruction span::before {
+  content: "·";
+  padding: 0 12px;
+}
+.stage canvas {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.personal .ynite,
+.personal .modes2 {
+  display: none !important;
+}
+@media (max-width: 760px) {
+  .instruction {
+    font-size: 13px;
+    letter-spacing: 0.02em;
+    margin-top: 10px;
+  }
+  .instruction span {
+    font-size: 12px;
+    letter-spacing: 0;
+  }
+  .instruction span::before {
+    padding: 0 7px;
+  }
+}

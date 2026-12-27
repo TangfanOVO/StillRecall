@@ -10,14 +10,20 @@
 
 犹记记得想去看海的是小满，这话是小禾转述的，去了没有还不知道。
 
+## 开源前端 · 记忆图景
+
+**[直接在网页预览](https://tangfanovo.github.io/StillRecall/)**　·　[前端源码](https://github.com/TangfanOVO/StillRecall/tree/main/docs/ui)　·　[接入自己的记忆库](https://github.com/TangfanOVO/StillRecall/tree/main/frontend)
+
+选一幅白珠帘、暗珠帘或蛛网，长按一颗珠子，水珠会沿着细线走向相关联的记忆。也可以搜「柜门」，看看豆子学会了什么。网页打开就能用，示例全部为虚构。
+
+前端已适配犹记的只读接口。接到自己的应用后，点开一条事实，就能沿着连线查看这次获准展示的原话。
+
 <picture>
   <source media="(max-width: 700px)" srcset="docs/stillrecall-tall.jpg">
   <img src="docs/stillrecall-wide.jpg" alt="犹记怎么运行：听见、整理、核对、想起、开口、发出，六步跟着小禾的一句话走完。日子久了以后，记忆会淡下去、收起来、改过来，也可以删掉。每一步的接口在下面的表里。">
 </picture>
 
 [查看竖版图](docs/stillrecall-tall.jpg) · [查看宽版图](docs/stillrecall-wide.jpg)
-
-[下载交互示例 · 珠帘、蛛网与枫树](https://github.com/TangfanOVO/StillRecall/releases/download/v0.1.4/stillrecall-memory-gallery.html)　保存后用浏览器打开。点一颗珠子，看看它牵出哪些人和事。四种画面共用一组虚构记忆，离线就能玩。这个独立页面展示界面设计，接入自己的应用时只需安装后端。
 
 ## 它会记些什么
 
@@ -124,7 +130,7 @@ with closing(MemoryStore()) as store:
 - 向量对象提供 `model_id`、`dimensions` 和 `embed(texts)`，按输入顺序返回等维数值向量。写入和查询使用同一向量空间。更换模型后重建对应索引。旧原话是否可以建索引由应用明确控制。
 - 重排对象提供 `model_id` 和 `rerank(query, documents)`，按文档编号给出 `id` 与 `score`。现有主动召回阈值有适用的模型与任务配置，换模型需要独立校准。
 
-这个仓库提供可嵌入的 Python 后端。启动网页、登录账号和接收手机消息由使用它的聊天应用完成。
+仓库提供可嵌入的 Python 后端和配套的只读前端。应用负责托管页面、登录验证和消息收发。
 
 ## 恢复备份和核对人物
 
