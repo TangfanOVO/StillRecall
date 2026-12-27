@@ -26,7 +26,15 @@ _QUOTE_INTRO = re.compile(r'(?:说|写|讲)(?:过|道)?[：:]\s*$')
 _NEUTRAL = re.compile(r'没想到|想不到|不得不(?:说|承认)|不瞒你说|不骗你|不知道?(?:为什么|为啥|怎么)|怪不得|'
                       r'不管怎么?(?:样|说)|不光|不但|不仅|不止|不是(?:都|早就?|已经|明明)?(?:知道|晓得|清楚)')
 # 小满说我喜欢踩水，说得没错 turns someone else's words into the speaker's own.
-_ENDORSED = re.compile(r'(?:这话|这|那)?(?:倒是?|确实|还真)?(?:[说讲]得)?(?:很|挺|真|一点)?(?:没错|不错|没说错|对|不假|准|是真的)(?:的|了|啊|呀|呢)*')
+_ENDORSED = re.compile(r'(?:这话|这|那)?(?:倒是?|确实|还真)?(?:[说讲]得)?(?:很|挺|真|一点)?(?:没错|不错|没说错|对|不假|准|是真的)(?:的|了|啊|呀|呢)*|确实(?:是|如此|这样)?')
+# A listener in 我跟你讲过 does not make 你 the speaker. Negating the
+# report still applies to the whole clause, even with a trailing 确实.
+_LISTENER = r'(?:跟|和|对|向)(?:你|他|她)们?(?:都|早就?)?'
+_I_TOLD = re.compile(r'我(?:可|又|都|早就?|已经|明明|刚才?|不是|是)*' + _LISTENER)
+# The recipient of a denied report may also be named (没跟小满说).
+_DENIED_REPORT = re.compile(r'(?:没|未)有?(?:[跟和对向][^\W\d_]{1,12})?(?:' + _SPEECH.pattern + ')')
+# Only a reminder addressed to the listener implies shared knowledge.
+_KNOWN = re.compile(r'(?:你们?[^我你他她]*)?(?:忘了|忘记了?|记得|知道|晓得)')
 # Under these verbs 我喜欢 is supposed, written down or wished for.
 _SUPPOSED = re.compile(r'以为|[记写说看想听认]成|当(?:成|作|是|着)?$|梦[见到里中]|假装|装作|但愿|希望|巴不得|恨不得|好像|仿佛|据说|听说|默认|谣|如果|要是|假如|假设|倘若|万一|除非|'
                        r'[上里面](?:都|还|也)?[写印标登贴刻记填](?:着|的是?)?|台词')
@@ -129,14 +137,26 @@ def _scope(text, names=()):
                     and _ENDORSED.fullmatch(following.rstrip(_END).strip()))
         if endorsed:
             end = parts[i + 1].start() + len(following.rstrip('，,'))
-        if verb and not endorsed and (_OTHER.search(prefix[:verb.start()]) or
-                     _holder(prefix[:verb.start()]) == 'unknown' and not _OWN_WORDS.fullmatch(prefix[:verb.end()]) or
-                     re.search(r'(?:没|未|从未)(?:有)?$', prefix[:verb.start()])):
-            continue
-        if _ASK.search(m.group().strip()):
+        asking = _ASK.search(m.group().strip())
+        if verb:
+            lead = prefix[:verb.start()]
+            if _DENIED_REPORT.search(prefix):
+                continue
+            if _I_TOLD.fullmatch(lead):
+                # A second report or a question about whether I ever said
+                # it cannot use the first-person exception.
+                if (_SPEECH.search(prefix, verb.end())
+                        or (asking or _ASK.search(body)) and not _RESTATED.match(prefix)):
+                    continue
+            elif not endorsed and (_OTHER.search(lead) or
+                    _holder(lead) == 'unknown' and not _OWN_WORDS.fullmatch(prefix[:verb.end()])):
+                continue
+        if asking:
             # A matrix question may contain a declarative complement.
             # Require review whenever the object and the question differ.
-            if _ASK.search(prefix) or not (verb or _OTHER.search(body[marker.end():])):
+            outer, myself, _ = prefix.rpartition('我')
+            known = myself and _KNOWN.fullmatch(outer)
+            if _ASK.search(prefix) or not (known or verb or _OTHER.search(body[marker.end():])):
                 continue
         yield m.start(), end, body, prior_self
 
@@ -145,7 +165,7 @@ def _scope(text, names=()):
 # An explicit subject must reach the predicate without an intervening noun.
 _MODIFIERS = re.compile(
     r'(?:自己|本人|其实|确实|真的?|是|挺|倒|可|也|都|还|最|更|尤其|特别|非常|很|太|比较|'
-    r'一直|仍然|依然|仍|现在|平时|才|就|并|不|再|没|有|那么|怎么|算|'
+    r'一直|仍然|依然|仍|现在|平时|本来就|才|就|并|不|再|没|有|那么|怎么|算|'
     r'(?:原来)?(?:这么|如此)|蛮|超级?|好|巨|贼|可太|有点儿?|有些|相当|十分|格外|更加|极其|老|特|越来越|从来|一点儿?|丝毫|又|从小|打小|一向|向来|始终|总是|最近|已经|早就|'
     r'当然|果然|明明|偏偏?|只|唯独|简直|实在|的确|着实|根本|压根儿?|完全|反正|同样|一样|咋|大|没想到|不得不说|不仅|不但|不光|不只|打?(?:心底|心眼|心)里|(?:发自内心|由衷|真心)地?|([^\W\d_])\1地)*')
 _JOIN = re.compile(r'以及|还有|[、和与跟]')
@@ -406,7 +426,7 @@ def _covers(text, span, proof, targets, sign, names):
 
 # Hints name a sentence shape the program can read. They never approve anything.
 _RESTATED = re.compile(r'我(?:可|又)?不(?:是|都)(?:早就?|已经|都)?(?:跟你|和你|对你)?(?:说|讲|告诉)过?')
-_REMEMBER = re.compile(r'(?:记得|知道|忘[了记]?)(?:了|的)?(?:吧|吗|么|没有?)?\s*[？?]')
+_REMEMBER = re.compile(r'(?:记得|知道|忘[了记]?)(?:了|的)?(?:(?:我[^，,。！？!?；;\n]*)?(?:吧|吗|么|没有?))?\s*[？?]')
 
 
 def _outside(quote):
@@ -421,20 +441,22 @@ def _outside(quote):
 
 
 def _cue(text, quote):
+    # Say how the shape usually reads and what would overturn it. An open
+    # question alone made a small reviewer drop plain restatements.
     if _RESTATED.search(quote) and _ASK.search(quote):
-        return '这是反问重申，还是在质疑喜好本身？核对说话人的原意。'
+        return '这种反问通常是本人在强调自己说过，喜好算本人的，整句照抄。后文改口、否认，或说的是别人，才拒绝。'
     if _REMEMBER.search(quote):
-        return '问的是对方还记不记得，还是喜好本身？核对是谁表达了这份喜好。'
+        return '通常是问对方还记不记得，喜好由说话人自己讲出，算本人的。后文改口、否认，或说的是别人，才拒绝。'
     parts = [p for p in _PART.findall(quote) if _PREFERENCE.search(p)]
     if len(parts) > 1 and _BARE.fullmatch(parts[-1][_PREFERENCE.search(parts[-1]).end():].rstrip(_END)):
-        return '核对末句是谁的回答，省去的对象是否唯一明确。若有依据，连同前文一起抄。'
+        return '末句通常是本人的回答，省去的对象在前文。对象唯一明确就算有依据，连同前文一起抄。对象对不上、后文改口，或是反话，才拒绝。'
     at = text.find(quote)
     opening = text[max(text.rfind(ch, 0, at) for ch in '。！？?!；;\n') + 1:at].strip('，, ')
     marker = _PREFERENCE.search(quote)
     if opening and marker and _holder(quote[:marker.start()]) == 'omitted':
         return '这一小句没写主语，请沿前文核对说的是谁。'
     if any(_ENDORSED.fullmatch(p.rstrip(_END).strip()) for p in _PART.findall(quote)[1:]):
-        return '后半句认同的是谁的哪句话？核对是否确实认领了这份喜好。'
+        return '后半句通常是本人认下前半句的说法，喜好算本人的，整句照抄。认同的是另一句话，或是反话、敷衍，才拒绝。'
     outer = _outside(quote)
     if outer:
         return f'核对「我」前面的 {len(outer)} 个字，区分转述、书面内容、假设、代答和本人自述。'
