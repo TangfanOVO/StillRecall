@@ -355,15 +355,17 @@ def _parse_plan(data, store, scope, batch_id, sources, existing, entities,*,part
             formations.update({c['key']:decisions[c['key']]['formation_source_refs'] for c in group if c.get('kind')=='commitment' and 'formation_source_refs' in decisions[c['key']]})
             bindings={}
             group=[introductions.bind_candidate(store,scope,c,bindings=bindings,participants=participants) for c in group]
-            replies = {}
+            replies, unbound = {}, set()
             for i, row in enumerate(group):
                 if decisions[row['key']].get('relation') == 'new' and not bindings.get(row['key']):
                     group[i], pair = intake.event_evidence.prepare_reply(
-                        store, scope, row, sources, participants, (e.get('name') for e in entities))
+                        store, scope, row, sources, participants, (e.get('name') for e in entities),
+                        unbound=unbound)
                     if pair:
                         replies[row['key']] = pair
             extracted = intake._extract(_dump({'schema_version':1, 'candidates':group, 'issues':[]}),
                 store, scope, batch_id, sources, {e['id'] for e in entities}|set(participants),identity_bindings=bindings,
+                unbound_replies=unbound,
                 external_reason_keys=keys if all(c['key'] in independent for c in group) else (),commitment_formations=formations,
                 standalone_keys={c['key'] for c in group if len(group) == 1 and len(raw) == 1
                                  and decisions[c['key']].get('relation') == 'new' and not data.get('reason_links')})

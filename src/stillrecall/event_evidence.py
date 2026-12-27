@@ -325,7 +325,7 @@ def bind(candidate, sources, *, manual=False, names, bindings=(), standalone=Fal
 
 # Short replies have a different evidence shape. The answer supplies the
 # assertion. A single adjacent, delivered question can supply its arguments.
-_REPLY = re.compile(r'^(?:我)?(?P<answer>没(?:有)?[一-鿿]{1,2}|[一-鿿]{1,2}[了过])(?P<tail>[，,。！!].*)?$')
+_REPLY = re.compile(r'^(?:我)?(?P<answer>没(?:有)?[一-鿿]{1,2}|[一-鿿]{1,2}[了过])(?P<tail>[，,。！!；;\n].*)?$', re.S)
 _QUESTION = re.compile(r'^你(?P<body>[一-鿿0-9]+)吗[?？]?$')
 _COMPOUND = re.compile(r'还是|或者|以及|然后|之后|是不是|有没有|一边|一起|和|与|或|又|再|也|都|才|就|还|但|并|让|帮|给|被|把|我|你|他|她|谁|们|想|要|会|能|可|不|未|没|吗|的|得|过|了')
 
@@ -337,9 +337,13 @@ def _reply_terms(question, answer, names):
     short = a['answer']
     negative = short.startswith('没')
     verb = short.removeprefix('没').removeprefix('有') if negative else short[:-1]
-    tail = a['tail'] or ''
-    if (not verb or _COMPOUND.search(verb) or _PREFERENCE.search(verb)
-            or re.search(r'没|不|错|更正|改口|其实|可能|好像|也许|应该|记得|确定|是|假如|如果|[?？]', tail)):
+    # The reply must stand on its own. Allow a brief description, but
+    # never import the question's arguments across a second assertion.
+    tail = (a['tail'] or '').strip(' ，,。！!；;\n')
+    if not verb or _COMPOUND.search(verb) or _PREFERENCE.search(verb):
+        return None
+    if tail and (not re.fullmatch(r'(?:有点|有些|挺|很|太)[一-鿿]{1,4}', tail)
+                 or verb in tail or _LIMIT.search(tail) or _UNCERTAIN.search(tail)):
         return None
     body = q['body']
     when = _TIME.match(body)
@@ -393,7 +397,7 @@ def _previous_question(store, scope, answer, participants, sources):
         return question
 
 
-def prepare_reply(store, scope, row, sources, participants, names):
+def prepare_reply(store, scope, row, sources, participants, names, *, unbound=None):
     """Validate original references before separating the user's own words."""
     from .intake import _refs
     if (len(participants) != 2 or row.get('kind') != 'event' or row.get('basis') != 'direct'
@@ -417,9 +421,18 @@ def prepare_reply(store, scope, row, sources, participants, names):
         return row, None
     terms = _reply_terms(question['text'], answer['text'], names)
     if not terms or row['payload']['action'] not in terms:
+        # An isolated answer to a question doesn't identify its actor.
+        # Falling back to the ordinary event path would assign a third
+        # person's action to the speaker. Leave other clauses independent.
+        short = _REPLY.fullmatch(answer['text'].strip())
+        is_question = question['text'].rstrip().endswith(('?', '？', '吗'))
+        if (short and is_question and unbound is not None
+                and row['payload']['action'] in (short['answer'], '我' + short['answer'])
+                and not answer['text'].lstrip().startswith('我')):
+            unbound.add(row['key'])
         # A question with no matching short reply proves nothing. A separate
         # full statement can still pass on the user's own words alone.
-        if len(refs) == 2 and question['text'].strip().endswith(('?', '？')):
+        if len(refs) == 2 and is_question:
             return {**row, 'source_refs': [r for r in refs if r['source_id'] == answer['id']]}, None
         return row, None
     short, action, _ = terms

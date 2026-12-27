@@ -262,3 +262,24 @@ class EventEvidenceTests(unittest.TestCase):
             with self.subTest(a=a, question=question, extra=extra):
                 self.assertEqual([], write_and_read(a, "昨天吃了烤鱼", question=question, **extra))
         self.assertEqual([], write_and_read("吃了。", "昨天吃了酸菜鱼", "今天吃了烤鱼", "昨天没吃烤鱼", question=q))
+
+    def test_short_reply_about_someone_else_has_no_first_person_fallback(self):
+        question = "小航昨天吃烤鱼了吗？"
+        for text in ("吃了，不过是前天。", "吃了。", "没吃。"):
+            for both, split in ((True, False), (False, False), (False, True)):
+                with self.subTest(text=text, both=both, split=split):
+                    self.assertEqual([], write_and_read(
+                        text, "吃了", "没吃", "昨天吃了烤鱼", "前天吃了烤鱼",
+                        question=question, cite_both=both, split=split))
+        self.assertEqual([dict(actor_id="owner", action="喝了茶")], write_and_read(
+            "吃了，不过是前天。我喝了茶。", "吃了", "昨天吃了烤鱼", "喝了茶", question=question))
+
+    def test_short_reply_does_not_borrow_disputed_details(self):
+        q = "你昨天吃烤鱼了吗？"
+        for reply in ("吃了，不过是前天。", "吃了，前天。", "吃了，吃的清蒸鱼。", "吃了，清蒸鱼。"):
+            with self.subTest(reply=reply):
+                self.assertEqual([], write_and_read(reply, "吃了", "昨天吃了烤鱼",
+                    question=q, quote="吃了"))
+        self.assertEqual([dict(actor_id="owner", action="前天吃了面")], write_and_read(
+            "吃了。我前天吃了面。", "吃了", "昨天吃了烤鱼", "前天吃了面", question=q))
+        self.assertEqual([], write_and_read("吃了。", "吃了", question="你吃了面还是饭？"))

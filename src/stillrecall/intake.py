@@ -275,7 +275,7 @@ def _detach_reasons(candidate,keys,batch_id,reason_code):
     return candidate
 
 
-def _extract(raw, store, scope_id, batch_id, sources, known,*,identity_bindings=None,external_reason_keys=(),commitment_formations=None,manual=False,standalone_keys=()):
+def _extract(raw, store, scope_id, batch_id, sources, known,*,identity_bindings=None,external_reason_keys=(),commitment_formations=None,manual=False,standalone_keys=(),unbound_replies=()):
     data = _parse(raw, "intake_extract", {"candidates", "issues"}, "cannot_extract")
     if not isinstance(data["candidates"], list) or len(data["candidates"]) > 16:
         raise _BadFormat("invalid_candidate_count")
@@ -298,8 +298,9 @@ def _extract(raw, store, scope_id, batch_id, sources, known,*,identity_bindings=
                 and any(d["field"] == "subject_id" and d["entity_id"] == subject for d in bindings)
                 and all(sources[r["source_id"]]["role"] == "user"
                         and sources[r["source_id"]]["speaker_id"] != subject for r in candidate["source_refs"]))
-            if (not event_evidence.bind(candidate, sources, manual=manual, names=names, bindings=bindings,
-                                        standalone=candidate["key"] in standalone_keys)
+            if (candidate["key"] in unbound_replies
+                    or not event_evidence.bind(candidate, sources, manual=manual, names=names, bindings=bindings,
+                                               standalone=candidate["key"] in standalone_keys)
                     or not third_party and not self_evidence.bind(candidate, sources, store, scope_id)):
                 unasserted.add(candidate["key"])
                 issue = {"reason_code": "not_a_memory", "source_refs": candidate["source_refs"]}
