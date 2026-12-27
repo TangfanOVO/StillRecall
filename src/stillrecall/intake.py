@@ -61,6 +61,7 @@ issue_scopes精确覆盖输入issues的每个issue_id一次，不能漏、删、
 
 
 _STANCE_SCOPE = """
+本人偏好按对象分开提取。先看完整原话中谁在说、谁认同。反问、转述、引用、假设本身只留在原话，不能据此新增、重申、修改或撤回本人喜好，也不推断相反喜好。逐条引用独立自述，保留主语、否定、条件和程度。引号内的作品名可作对象。同句里明确表达的其他偏好和后来本人独立表态照常提取，逐条审核。
 态度范围与原因分开核对：holder/target是归属对象，aspect只保留原文明说的评价范围或适用条件，reason只记明确缘由。对人的喜恶后面解释原因，不自动收窄成只评价那个行为；只评价作品/做法或有条件的态度，也不能扩大成对整个人。没有明确aspect可省略，不用原因补齐字段。原因未知不删已知喜恶，方面未知不猜更广范围。审核核对候选是否无据收窄或扩大，错误按unsupported_content处理，不在审核回包中暗改候选，也不为此要求用户每条确认。
 """
 _EXTRACT += _STANCE_SCOPE
@@ -279,9 +280,15 @@ def _extract(raw, store, scope_id, batch_id, sources, known,*,identity_bindings=
         raise _BadFormat("invalid_candidate_count")
     candidates, keys, dropped = [], set(), set()
     dropped_issues=[]
+    unasserted = set()
     issues = _issues(data["issues"], sources, allow_candidate_keys=True)
     for row in data["candidates"]:
         candidate, issue = _candidate(row, sources, known,commitment_formation=(commitment_formations or {}).get(row.get("key")) if isinstance(row,dict) else None)
+        if candidate is not None:
+            from .self_evidence import bind
+            if not bind(candidate, sources, store, scope_id):
+                unasserted.add(candidate["key"])
+                issue = {"reason_code": "not_a_memory", "source_refs": candidate["source_refs"]}
         if row["key"] in keys:
             raise _BadFormat("duplicate_candidate_key")
         keys.add(row["key"])
@@ -328,6 +335,10 @@ def _extract(raw, store, scope_id, batch_id, sources, known,*,identity_bindings=
             raise _BadFormat("candidate_failed_structural_evidence_checks") from None
     for index, issue in enumerate(issues):
         if "candidate_keys" in issue:
+            # A valid issue about a discarded mention must not invalidate a
+            # sibling. Preserve all surviving keys and still reject invented IDs.
+            if unasserted and issue["candidate_keys"] is not None:
+                issue["candidate_keys"] = [k for k in issue["candidate_keys"] if k not in unasserted]
             _scope_keys(issue["candidate_keys"], {c["key"] for c in candidates})
         issue["issue_id"] = "extract-" + str(index + 1)
     return {"candidates": candidates, "issues": issues}
