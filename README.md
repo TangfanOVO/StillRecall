@@ -53,7 +53,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -t .
 
 ```sh
 python3 -m venv .venv
-.venv/bin/python -m pip install --no-index --no-deps ./stillrecall-0.1.5rc1-py3-none-any.whl
+.venv/bin/python -m pip install --no-index --no-deps ./stillrecall-0.1.5-py3-none-any.whl
 .venv/bin/python examples/reported.py
 .venv/bin/python examples/picnic.py
 ```
@@ -93,7 +93,7 @@ with closing(MemoryStore()) as store:
 
 ## 一句话里，哪些是自己的喜好
 
-这一节对应主分支的 0.1.5rc1。使用 v0.1.4 的朋友可以下载主分支源码，按上面「从空库试用」的方式运行测试。
+从 0.1.4 升级时，请先备份原库，再安装 0.1.5。新规则在整理后续对话时生效，历史记录保持原样。
 
 > 小禾说「你怎么会说我喜欢踩水？我喜欢骑车。」
 
