@@ -63,6 +63,74 @@ class Review(unittest.TestCase):
             finally:
                 db.close()
 
+    def test_attribution_survives_unconditional_approval(self):
+        for subject in ('小顾', '邻座那位', '我朋友', '她', '我妹妹也'):
+            text = subject + '喜欢冰豆花，我偏爱热藕粉。'
+            with self.subTest(text=text):
+                rows = [preference('cold', '冰豆花', text), preference('warm', '热藕粉', text, '偏爱')]
+                proofs = {'cold': [subject + '喜欢冰豆花'], 'warm': ['我偏爱热藕粉。']}
+                self.assertEqual({'热藕粉': '我偏爱热藕粉。'}, self.write(text, rows, proofs))
+
+    def test_clipping_another_subject_cannot_create_self_evidence(self):
+        text = '小顾喜欢冰豆花，也喜欢酸梅汤。我喜欢清茶。'
+        rows = [preference('a', '冰豆花', '喜欢冰豆花'), preference('b', '酸梅汤', text),
+                preference('c', '清茶', text)]
+        self.assertEqual({'清茶': '我喜欢清茶。'}, self.write(text, rows,
+                         {'a': ['喜欢冰豆花'], 'b': ['也喜欢酸梅汤'], 'c': ['我喜欢清茶']}))
+
+    def test_an_omitted_subject_or_object_cannot_borrow_evidence(self):
+        for text, obj in [('小顾喜欢冰豆花也喜欢热藕粉。', '热藕粉'),
+                          ('我喜欢草莓酱但不喜欢草莓和樱桃。', '樱桃'),
+                          ('你说我喜欢草莓酱？对呀，我喜欢！', '草莓')]:
+            with self.subTest(text=text):
+                self.assertEqual({}, self.write(text, [preference('v', obj, text)], {'v': [text]}))
+
+    def test_whole_object_and_direction(self):
+        text = '我喜欢草莓酱，不喜欢草莓。'
+        rows = [preference('jam', '草莓酱', text), preference('wrong', '草莓', text),
+                preference('fruit', '草莓', text, '不喜欢')]
+        self.assertEqual({'草莓酱': '我喜欢草莓酱', '草莓': '不喜欢草莓。'},
+                         self.write(text, rows, {'jam': ['我喜欢草莓酱'],
+                                    'wrong': ['我喜欢草莓酱'], 'fruit': ['不喜欢草莓。']}))
+        for proof in ('我喜欢草莓酱', '我喜欢草莓'):
+            self.assertEqual({}, self.write(text, rows[1:2], {'wrong': [proof]}))
+
+    def test_substrings_are_not_separate_objects(self):
+        for obj, short in [('柚子茶', '柚子'), ('柚子茶', '茶'), ('无糖豆浆', '豆浆'),
+                           ('草莓酱', '莓'), ('爱尔兰音乐', '爱尔兰')]:
+            text = '我喜欢' + obj + '。'
+            with self.subTest(text=text):
+                rows = [preference('bad', short, text), preference('ok', obj, text)]
+                self.assertEqual({obj: text}, self.write(text, rows, {'bad': [text], 'ok': [text]}))
+
+    def test_marker_inside_object_and_independent_items(self):
+        for obj in ('爱尔兰音乐', '爱情小说', '可爱的小狗', '我喜欢的歌'):
+            with self.subTest(obj=obj):
+                text = '我喜欢' + obj + '。我喜欢钢琴曲。'
+                rows = [preference('a', obj, text), preference('b', '钢琴曲', text)]
+                clause = '我喜欢' + obj + '。'
+                self.assertEqual({obj: clause, '钢琴曲': '我喜欢钢琴曲。'},
+                                 self.write(text, rows, {'a': [clause], 'b': ['我喜欢钢琴曲。']}))
+
+    def test_fronted_item_keeps_the_previous_subject(self):
+        for subject, expected in [('我', {'划船': '划船也喜欢。'}), ('小满', {})]:
+            text = subject + '喜欢散步，划船也喜欢。'
+            with self.subTest(text=text):
+                self.assertEqual(expected, self.write(text, [preference('v', '划船', text)],
+                                                     {'v': ['划船也喜欢。']}))
+
+    def test_joint_and_separate_objects(self):
+        for text, objs in [('我和邻居都喜欢种薄荷。', ['种薄荷']),
+                           ('我喜欢草莓和草莓酱。', ['草莓', '草莓酱']),
+                           ('我喜欢爱尔兰音乐和钢琴曲。', ['爱尔兰音乐', '钢琴曲']),
+                           ('画画和做陶器我都喜欢。', ['画画', '做陶器']),
+                           ('骑车我确实喜欢。', ['骑车']),
+                           ('我对骑车很喜欢。', ['骑车']),
+                           ('我喜欢的是骑车呀。', ['骑车'])]:
+            with self.subTest(text=text):
+                rows = [preference('v'+str(i), v, text) for i,v in enumerate(objs)]
+                self.assertCountEqual(objs, self.write(text, rows, {r['key']: [text] for r in rows}))
+
     def test_reaffirmation_keeps_the_original_words(self):
         for text in ('老实说，我喜欢划船。', '我说过我喜欢划船。', '我喜欢划船，真的。',
                      '我都说了一百遍我喜欢划船了！', '我不是说过我喜欢划船吗？'):

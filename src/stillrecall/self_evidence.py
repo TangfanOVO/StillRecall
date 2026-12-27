@@ -44,8 +44,17 @@ def _direction(prefix, marker):
 def _scope(text):
     masked = _CONTRAST.sub(lambda m: '，' * len(m.group()), _visible(text))
     parts = list(_PART.finditer(masked))
+    inherit = True
     for i, m in enumerate(parts):
         body = m.group().rstrip(_END)
+        # Carry the implicit subject forward even across a skipped clause.
+        prior_self = inherit
+        marker = _PREFERENCE.search(body)
+        if not marker:
+            continue
+        owner = _holder(body[:marker.start()])
+        if owner != 'omitted':
+            inherit = owner == 'self'
         end = m.start() + len(m.group().rstrip('，,'))
         prev = parts[i - 1].group() if i else ''
         following = parts[i + 1].group() if i + 1 < len(parts) else ''
@@ -54,9 +63,6 @@ def _scope(text):
         if m.group().endswith(('，', ',')) and _TAG.fullmatch(following.rstrip(_END).strip()):
             if _ASK.search(following) or _ATTRIBUTED.search(following) or _OTHER.search(following):
                 continue
-        marker = _PREFERENCE.search(body)
-        if not marker:
-            continue
         prefix = body[:marker.start()]
         # Quotation by a different speaker, including a line break after
         # the colon. A speech verb alone says nothing about authorship.
@@ -71,37 +77,104 @@ def _scope(text):
             # Require review whenever the object and the question differ.
             if _ASK.search(prefix) or not (verb or _OTHER.search(body[marker.end():])):
                 continue
-        yield m.start(), end, body
+        yield m.start(), end, body, prior_self
 
 
-def _supports(phrase, body, targets, sign):
-    positions = []
-    for value in targets:
-        if not isinstance(value, str) or not value:
-            return False
-        offsets = [m.start() for m in re.finditer(re.escape(value), body)]
-        # The object itself may be a work's quoted title.
-        offsets += [m.start() for m in re.finditer(r'\x00+', body)
-                    if phrase[m.start():m.end()].strip('“”‘’「」『』"\'') == value]
-        if not offsets:
-            return False
-        positions.append(offsets)
-    markers = list(_PREFERENCE.finditer(body))
-    for i, m in enumerate(markers):
-        left = markers[i - 1].end() if i else 0
-        right = markers[i + 1].start() if i + 1 < len(markers) else len(body)
-        if _direction(body[left:m.start()], m.group()) != sign:
+# Check the grammar around the evidence, not a list of names or products.
+# An explicit subject must reach the predicate without an intervening noun.
+_MODIFIERS = re.compile(
+    r'(?:自己|本人|其实|确实|真的?|是|挺|倒|可|也|都|还|最|更|尤其|特别|非常|很|太|比较|'
+    r'一直|仍然|依然|仍|现在|平时|才|就|并|不|再|没|有|那么|怎么|算|真心)*')
+_JOIN = re.compile(r'以及|还有|[、和与跟]')
+_CARRIER = re.compile(r'(?:的?是)?(?:吃|喝|听|看|用|去|读|玩|做|穿|坐)?')
+_ENDING = re.compile(r'(?:了|的|啊|呀|啦|呢|吧|嘛|吗|哦|哇|！|!)*(?:这件事.*)?')
+_LINK = re.compile(r'(?:但是|可是|不过|然而|但|而且|而|也|还|就|却|又)*')
+
+
+def _holder(prefix):
+    """Return self, omitted, or unknown for the subject of this predicate."""
+    prefix = prefix.strip()
+    if _MODIFIERS.fullmatch(prefix[_LINK.match(prefix).end():].strip()):
+        return 'omitted'
+    for m in re.finditer(r'我们(?:俩)?|我|人家', prefix):
+        tail = prefix[m.end():].strip()
+        if _MODIFIERS.fullmatch(tail) or re.fullmatch(r'[和跟与].+都', tail):
+            return 'self'
+    return 'unknown'
+
+
+def _object_slot(left, right):
+    """Match a whole list member, including a short verb complement."""
+    before = _JOIN.split(left)[-1].strip()
+    return bool(_CARRIER.fullmatch(before) and
+                (_JOIN.match(right.lstrip()) or _ENDING.fullmatch(right.strip())))
+
+
+def _predicates(masked):
+    """Keep each predicate with its own subject and list of objects."""
+    previous = None
+    for m in _PREFERENCE.finditer(masked):
+        if previous is None:
+            prefix = masked[:m.start()]
+        else:
+            between = masked[previous.end():m.start()]
+            link = re.search(r'(?:但是|可是|不过|然而|但|却|又|也|还|而|我|不)[^•]*$', between)
+            if not link:
+                # A verb-like character within a noun is not a new clause.
+                continue
+            yield prefix, previous, previous.end() + link.start()
+            prefix = link.group()
+        previous = m
+    if previous is not None:
+        yield prefix, previous, len(masked)
+
+
+def _supports(phrase, body, targets, sign, *, inherit=True):
+    if not all(isinstance(t, str) and t for t in targets):
+        return False
+    # Protect complete object spans before scanning for verbs. Use the
+    # original offsets even for titles inside quotation marks.
+    obj = r'(?:的)?'.join(re.escape(t) for t in targets)
+    spans = [m.span() for m in re.finditer(obj, body)]
+    spans += [m.span() for m in re.finditer(r'\x00+', body)
+              if len(targets) == 1 and phrase[m.start():m.end()].strip('“”‘’「」『』"\'') == targets[0]]
+    if not spans:
+        return False
+    masked = list(body)
+    for start, end in spans:
+        masked[start:end] = '•' * (end - start)
+    masked = ''.join(masked)
+    for i, (before, m, limit) in enumerate(_predicates(masked)):
+        # An item before the verb can be the topic, not the subject.
+        # Keep the prior subject for that reading until the item is removed.
+        prior_self = inherit
+        holder = _holder(before)
+        if holder != 'omitted':
+            inherit = holder == 'self'
+        if _direction(before, m.group()) != sign:
             continue
-        if all(any((m.end() if i else 0) <= p < right for p in offsets) for offsets in positions):
-            return True
+        for start, end in spans:
+            if m.end() <= start < limit and inherit:
+                if _object_slot(masked[m.end():start], masked[end:limit]):
+                    return True
+            elif not i and end <= m.start() and _ENDING.fullmatch(masked[m.end():].strip()):
+                # Fronted topic, e.g. 画画和做陶器我都喜欢.
+                suffix = masked[end:m.start()]
+                if masked[:start].strip() == '我对' and _MODIFIERS.fullmatch(suffix):
+                    return True
+                if _JOIN.match(suffix) and holder == 'self':
+                    suffix = suffix[suffix.rfind('我'):]
+                if suffix and _object_slot(masked[:start], '') and (
+                        _holder(suffix) == 'self' or (prior_self and _holder(suffix) == 'omitted')):
+                    return True
     return False
 
 
 def _slices(text, targets, sign):
-    for start, end, body in _scope(text):
+    for start, end, body, inherit in _scope(text):
         clause = text[start:end].strip()
         marker = _PREFERENCE.search(body)
-        if _supports(text[start:end], body, targets, sign):
+        if _supports(text[start:end], body, targets, sign, inherit=inherit):
             yield clause
         elif marker.end() == len(body.rstrip()) and not any(v in body for v in targets):
             # A reply can affirm its own preceding question by ellipsis.
@@ -114,7 +187,9 @@ def _slices(text, targets, sign):
                 continue
             left = max(before.rfind(ch, 0, q) for ch in '。！？?!；;\n') + 1
             pair = text[left:end].strip()
-            if (any(ch in pair for ch in '?？') and all(v in _visible(before[left:]) for v in targets)
+            question = before[left:q]
+            if (_holder(body[:marker.start()]) == 'self'
+                    and _supports(question, _visible(question), targets, sign)
                     and _direction(body[:marker.start()], marker.group()) == sign):
                 yield pair
 
@@ -151,7 +226,7 @@ def _fields(candidate, sources, store, scope, *, reviewing=False):
             sign = -1 if p['polarity'] == 'negative' else 1
             if not reviewing or all(
                     any(_direction(body[:m.start()], m.group()) == sign
-                        for _, _, body in _scope(ref['quote']) for m in _PREFERENCE.finditer(body))
+                        for _, _, body, _ in _scope(ref['quote']) for m in _PREFERENCE.finditer(body))
                     for ref in candidate['source_refs']):
                 return None
         with store._lock:
