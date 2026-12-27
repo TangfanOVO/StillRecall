@@ -1060,7 +1060,6 @@ class Spread {
         amt: amt * 0.62 * cr,
         th: thresh,
         depth,
-        pressed: thresh === 0.12,
       });
     }
   }
@@ -3463,48 +3462,7 @@ function linkCurve(c, A, B, sag = 22, n = 10) {
   }
   return pts;
 }
-// A bright rim on the shadow side keeps a clear bead visible against the white curtain.
-// Cache the highlight and refraction once per thread colour instead of once per frame.
-const dropPaint = new Map();
-function drawWaterDrop(g, x, y, r, alpha, thread) {
-  if (alpha < 0.03 || !Number.isFinite(x + y + r)) return;
-  const key = (TH.white ? "light" : "dark") + thread;
-  let tile = dropPaint.get(key);
-  if (!tile) {
-    tile = canvas(48);
-    const b = tile.getContext("2d");
-    b.translate(24, 24);
-    const color = thread === "blood" ? "137,35,63" : thread === "gold" ? "174,115,39" : "64,101,155";
-    const shade = b.createRadialGradient(-4, -7, 0, 0, 0, 19);
-    shade.addColorStop(0, "rgba(255,255,255,.82)");
-    shade.addColorStop(0.37, "rgba(221,241,255,.32)");
-    shade.addColorStop(0.8, col(color, 0.66));
-    shade.addColorStop(1, "rgba(246,254,255,.96)");
-    b.beginPath();
-    b.arc(0, 0, 18, 0, Math.PI * 2);
-    b.fillStyle = shade;
-    b.fill();
-    b.lineWidth = 2.4;
-    b.strokeStyle = TH.white ? col(color, 0.88) : "rgba(220,241,255,.96)";
-    b.stroke();
-    b.lineCap = "round";
-    b.lineWidth = 3.8;
-    b.strokeStyle = "#fff";
-    b.beginPath();
-    b.arc(0, 0, 13, 0.28, 1.6);
-    b.stroke();
-    b.beginPath();
-    b.arc(-6, -7, 4.8, 0, Math.PI * 2);
-    b.fillStyle = "#fff";
-    b.fill();
-    dropPaint.set(key, tile);
-  }
-  g.save();
-  g.globalCompositeOperation = "source-over";
-  g.globalAlpha = Math.min(1, alpha);
-  g.drawImage(tile, x - r, y - r, 2 * r, 2 * r);
-  g.restore();
-}
+
 function drawLinks(c, spread, items, links, base = 0.05, sag = 22) {
   const g = c.g,
     now = c.card.t,
@@ -3594,47 +3552,46 @@ function drawLinks(c, spread, items, links, base = 0.05, sag = 22) {
     const A = items[sp.a],
       B = items[sp.b];
     if (!A || !B || A.hide > 0.5 || B.hide > 0.5 || spread.skip(sp.a) || spread.skip(sp.b)) continue;
-    const startVisible = onS(A),
-      endVisible = onS(B);
-    if (!startVisible && !endVisible) continue;
-    const direct = sp.depth === 0,
-      active = direct && sp.pressed;
-    let pts = linkCurve(c, A, B, sag);
-    if (!pts.every(([x, y]) => Number.isFinite(x + y))) continue;
-    // When one endpoint is out of sight, let the water run along the visible
-    // portion of this exact connection. Fade it before the unseen endpoint.
-    if (!startVisible || !endVisible) {
-      if (!active) continue;
-      if (!startVisible) pts.reverse();
-      let len = 0,
-        n = 0;
-      for (; n < pts.length - 1; n++) {
-        const [x, y] = pts[n + 1];
-        len += Math.hypot(x - pts[n][0], y - pts[n][1]);
-        if (x < 0 || x > W || y < 0 || y > H2 || len > 95) break;
-      }
-      pts = pts.slice(0, n + 2);
-      if (!startVisible) pts.reverse();
+    const C = curve(A, B);
+    if (!C) continue;
+    const u = ease(clamp((now - sp.t0) / sp.d, 0, 1));
+    if (!C.both) {
+      const kw = TH.white ? 0.2 : 1;
+      if (onS(A)) glow(g, A.sx, A.sy, 10, sp.amt * 0.3 * (1 - u) * kw, TS);
+      else glow(g, B.sx, B.sy, 10, sp.amt * 0.35 * u * kw, TS);
+      continue;
     }
-    const u = clamp((now - sp.t0) / sp.d, 0, 1);
-    const phase = 0.4 * u + 0.6 * ease(u),
+    const pts = linkCurve(c, A, B, sag),
       m = pts.length - 1,
-      pos = phase * m;
-    const at = (v) => {
-      const i = clamp(Math.floor(v), 0, m - 1);
-      return mixP(pts[i], pts[i + 1], clamp(v - i, 0, 1));
-    };
-    const head = at(pos);
-    const alpha =
-      clamp(Math.sin(Math.PI * u) * 2.6, 0, 1) * (direct ? 1 : 0.65) * Math.min(1, sp.amt * 2 + 0.25);
-    if (active) stroke(pts, alpha * 0.46, 0.94);
-    const w = active ? 1.44 : 0.95;
-    for (let i = 0; i < 4; i++) {
-      const d = m * 0.045;
-      stroke([at(pos - d * i), at(pos - d * (i + 1))], alpha * (4 - i) * 0.19, w * (1 - 0.12 * i));
+      f = u * m;
+    const at = (ff) => {
+        const j = Math.max(0, Math.min(m - 1, Math.floor(ff)));
+        return mixP(pts[j], pts[j + 1], clamp(ff - j, 0, 1));
+      },
+      head = at(f);
+    // 一点亮光带一截渐淡的短尾。白帘上留一层淡影，托住白色的亮心。
+    const tl = Math.max(0, f - 0.22 * m),
+      tail = [at(tl), at(tl + (f - tl) * 0.5), head],
+      ta = Math.min(1, sp.amt) * Math.sin(Math.PI * Math.min(1, u * 1.15));
+    stroke([tail[0], tail[1]], 0.1 * ta, 0.8);
+    stroke([tail[1], tail[2]], 0.24 * ta, 0.9);
+    {
+      const kw = TH.white ? 0.2 : 1;
+      glow(g, head[0], head[1], 6.5, ta * 0.75 * ka * kw, TS);
+      glow(g, tail[1][0], tail[1][1], 4.5, ta * 0.3 * ka * kw, TS);
     }
-    glow(g, head[0], head[1], active ? 10 : 6.5, alpha * (TH.white ? 0.28 : 0.62) * ka, TS);
-    drawWaterDrop(g, head[0], head[1], active ? 4.9 : direct ? 3.6 : 2.6, alpha, TK);
+    if (TH.white && ta > 0.02) {
+      if (TK === "silver") {
+        g.fillStyle = col("128,132,150", Math.min(1, ta * 0.5));
+        g.beginPath();
+        g.arc(head[0], head[1], 1.8, 0, 7);
+        g.fill();
+      }
+      g.fillStyle = col(TC, Math.min(1, ta * 0.9));
+      g.beginPath();
+      g.arc(head[0], head[1], 1.3, 0, 7);
+      g.fill();
+    }
   }
 }
 
@@ -5398,7 +5355,7 @@ class Card {
     }
 
     CALMING = !!(pr && !pr.moved && !pr.car && this.t - pr.t0 > 0.2);
-    if (pr && this.pressIt && !pr.moved && performance.now() - pr.started >= 450 + pr.holdN * 600) {
+    if (pr && this.pressIt && !pr.moved && performance.now() - pr.started >= 450 + pr.holdN * 450) {
       pr.holdN++;
       if (sc.hold) sc.hold(pr, pr.holdN, this);
       if (pr.holdN === 1) {
@@ -5619,8 +5576,6 @@ class Card {
           g.beginPath();
           g.arc(p.x, p.y, r, -Math.PI / 2, -Math.PI / 2 + fill * Math.PI * 2);
           g.stroke();
-          const angle = -Math.PI / 2 + 2 * Math.PI * fill + (p.holdN && !REDUCE ? 0.85 * (u - 0.45) : 0);
-          drawWaterDrop(g, p.x + r * Math.cos(angle), p.y + r * Math.sin(angle), 4.6, a0, OPT.thread);
         }
       }
     }
