@@ -9,7 +9,7 @@ import json
 import time
 import uuid
 
-from . import intake, workflow, introductions, causal_links, qualifiers, source_recall
+from . import intake, self_evidence, workflow, introductions, causal_links, qualifiers, source_recall
 from .automatic import _explicit_dates, _ASK
 from .hierarchy import _CATEGORIES, valid_level
 from .retrieval import _tokens, _claim_entities
@@ -1260,6 +1260,7 @@ def run_once(store, scope, model_factory, *, now=None, clarification_ids=(), job
         receipt['candidate_routing']=routing_receipts
         receipt['batch_slot_groups']=batch_slots
         reviews, review_errors = {}, []
+        unproven = set()
         # Old waiting jobs can share this plan, but never cause a review call
         # when the fresh work would not already require one.
         fresh_risk=any(c['key'] in risky and any(r['source_id'] in new_source_ids for r in c['source_refs']) for c in extract['candidates']) or any(k not in decisions for k in risky)
@@ -1324,10 +1325,16 @@ def run_once(store, scope, model_factory, *, now=None, clarification_ids=(), job
                     +[{'candidate':c,'decision':{'relation':'reextract_surviving_source'}} for c in reextractions if not c['replay']]
                     +[{'candidate':c,'decision':{'relation':'index_navigation_only'}} for c in bridge_rows if not c['replay']]
                     +[{'candidate':c,'decision':{'relation':'owner_attention_policy'}} for c in attention_rows]}
+                proposals = {c['key']: c for c in extract['candidates'] if c['key'] in risky}
+                visible = {s['id']: s for s in review_payload['sources']}
+                checks = self_evidence.checklist(proposals.values(), visible, store, scope)
+                if checks:
+                    review_payload['preference_checks'] = checks
                 receipt['commitment_input_chars']['review']=commitment_candidates.cap_review(review_payload,commitment_blocked)
                 risky.difference_update(commitment_blocked)
                 review_payload['risky']=[r for r in review_payload['risky'] if r['candidate']['key'] in risky]
-                review_data = workflow.call(provider, 'batch_review', _REVIEW,review_payload,
+                prompt = _REVIEW + self_evidence.REVIEW if checks else _REVIEW
+                review_data = workflow.call(provider, 'batch_review', prompt, review_payload,
                 receipt['calls'],response_observer=lambda raw:receipt.update(
                     review_response=raw[:20000],review_response_truncated=len(raw)>20000)) if risky else {'reviews':[]}
                 receipt['review_proposal']=deepcopy(review_data)
@@ -1338,6 +1345,15 @@ def run_once(store, scope, model_factory, *, now=None, clarification_ids=(), job
                 for key in risky:
                     rows = [r for r in review_data['reviews'] if isinstance(r, dict) and r.get('key') == key]
                     try:
+                        if key in checks and len(rows) == 1:
+                            raw = rows[0]
+                            rows = [{k: v for k, v in raw.items() if k != 'self_quotes'}]
+                            if (raw.get('decision') == 'approve' and not self_evidence.reviewed(
+                                    proposals[key], visible, store, scope, raw)):
+                                rows = [dict(key=key, decision='reject', reason_code='unsupported_content')]
+                            if (proposals[key]['kind'] == 'fact' and rows[0].get('decision') == 'reject'
+                                    and rows[0].get('reason_code') == 'unsupported_content'):
+                                unproven.add(key)
                         reviews.update(_reviews({'reviews':rows}, {key},
                             {key:[r['clarification_id'] for r in resolutions if key in r['candidate_keys']]}))
                     except (ValueError, TypeError, KeyError) as exc:
@@ -1396,6 +1412,8 @@ def run_once(store, scope, model_factory, *, now=None, clarification_ids=(), job
                 review = reviews.get(c['key'])
                 if review and review['decision'] != 'approve':
                     blocked.add(c['key'])
+                    if c['key'] in unproven:
+                        continue
                     if c['kind']=='retrieval_bridge':
                         bridge_errors.append(dict(key=c['key'],status='not_approved',reason_code=review['reason_code']))
                     elif review['decision'] == 'clarify' and c['kind']=='qualifier_review':

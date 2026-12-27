@@ -10,6 +10,7 @@ import math
 import re
 
 from .store import ValidationError, RevisionConflict
+from . import self_evidence
 
 
 ISSUE_CODES = frozenset({"unknown_entity", "ambiguous_reference", "correction_requires_review",
@@ -285,8 +286,15 @@ def _extract(raw, store, scope_id, batch_id, sources, known,*,identity_bindings=
     for row in data["candidates"]:
         candidate, issue = _candidate(row, sources, known,commitment_formation=(commitment_formations or {}).get(row.get("key")) if isinstance(row,dict) else None)
         if candidate is not None:
-            from .self_evidence import bind
-            if not bind(candidate, sources, store, scope_id):
+            # Host-resolved third-party facts retain their own identity
+            # and attribution review, separate from the speaker's likes.
+            subject = candidate["payload"].get("subject_id")
+            bindings = (identity_bindings or {}).get(candidate["key"], ())
+            third_party = (candidate["kind"] == "fact"
+                and any(d["field"] == "subject_id" and d["entity_id"] == subject for d in bindings)
+                and all(sources[r["source_id"]]["role"] == "user"
+                        and sources[r["source_id"]]["speaker_id"] != subject for r in candidate["source_refs"]))
+            if not third_party and not self_evidence.bind(candidate, sources, store, scope_id):
                 unasserted.add(candidate["key"])
                 issue = {"reason_code": "not_a_memory", "source_refs": candidate["source_refs"]}
         if row["key"] in keys:
@@ -344,7 +352,7 @@ def _extract(raw, store, scope_id, batch_id, sources, known,*,identity_bindings=
     return {"candidates": candidates, "issues": issues}
 
 
-def _review(raw, candidates, extract_issues, sources):
+def _review(raw, candidates, extract_issues, sources, *, checks=None, store=None, scope_id=None):
     data = _parse(raw, "intake_review", {"recommendations", "issues"}, "cannot_review", {"issue_scopes"})
     rows = data["recommendations"]
     if not isinstance(rows, list) or len(rows) != len(candidates):
@@ -374,7 +382,10 @@ def _review(raw, candidates, extract_issues, sources):
         issue["scope_review"] = {"candidate_keys": second,
             "status": "agreed" if agreed else "disagreed" if first is not None and second is not None else "unknown"}
     issues = extract_issues + _issues(data["issues"], sources)
-    for row in rows:
+    for raw_row in rows:
+        row = raw_row
+        if (checks and isinstance(row, dict) and isinstance(row.get("key"), str) and row["key"] in checks):
+            row = {k: v for k, v in raw_row.items() if k != "self_quotes"}
         if (not isinstance(row, dict) or set(row) != {"key", "decision", "reason_codes"}
                 or not isinstance(row["key"], str) or row["key"] not in keys or row["key"] in result
                 or row["decision"] not in ("approve", "reject", "needs_review")):
@@ -387,6 +398,10 @@ def _review(raw, candidates, extract_issues, sources):
         if (row["decision"] == "approve" and reasons != ["supported"]) or (row["decision"] != "approve" and "supported" in reasons):
             raise _BadFormat("recommendation_reason_mismatch")
         candidate = next(c for c in candidates if c["key"] == row["key"])
+        if (checks and row["key"] in checks and row["decision"] != "reject"
+                and not self_evidence.reviewed(candidate, sources, store, scope_id, raw_row)):
+            result[row["key"]] = {"decision": "reject", "reason_codes": ["unsupported_content"]}
+            continue
         result[row["key"]] = {"decision": row["decision"], "reason_codes": reasons}
         relation_reasons = set(reasons) & _RELATION_REVIEW
         for issue in issues:
@@ -491,9 +506,14 @@ restarted. The trusted host owns sender attribution and all input permissions.
             lambda raw: _extract(raw, store, scope_id, batch_id, sources, {e["id"] for e in entities}), diagnostics,
             lambda: store.assert_revision(scope_id, batch["processing_revision"]))
         store.assert_revision(scope_id, batch["processing_revision"])
-        recommendations, issues = _stage(reviewer, "intake_review", _REVIEW,
+        checks = self_evidence.checklist(extraction["candidates"], sources, store, scope_id)
+        if checks:
+            context["preference_checks"] = checks
+        prompt = _REVIEW + self_evidence.REVIEW if checks else _REVIEW
+        recommendations, issues = _stage(reviewer, "intake_review", prompt,
             {**context, "candidates": extraction["candidates"], "issues": extraction["issues"]},
-            lambda raw: _review(raw, extraction["candidates"], extraction["issues"], sources), diagnostics,
+            lambda raw: _review(raw, extraction["candidates"], extraction["issues"], sources,
+                                checks=checks, store=store, scope_id=scope_id), diagnostics,
             lambda: store.assert_revision(scope_id, batch["processing_revision"]))
         claims = [_claim(c, scope_id, batch_id, sources) for c in extraction["candidates"]]
         keyed = {"intake:" + batch_id + ":" + key: value for key, value in recommendations.items()}
